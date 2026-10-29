@@ -1,4 +1,11 @@
+use std::env;
+use atalaya_core::directory_name;
+
 fn main() {
-    let result = atalaya_core::add(2, 3);
-    println!("2 + 3 = {result}")
+    let branch = env::args().nth(1);
+
+    match branch {
+        Some(name) => println!("{}", directory_name(&name)),
+        None => println!("Uso: ata <rama>")
+    }
 }
