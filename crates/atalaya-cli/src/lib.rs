@@ -6,7 +6,9 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use atalaya_core::cleanup::CleanItem;
 use atalaya_core::client::Client;
+use atalaya_core::github::PullRequest;
 use atalaya_core::model::*;
 use atalaya_core::paths::Paths;
 use atalaya_core::protocol::{Request, encode};
@@ -62,6 +64,13 @@ enum RepoCommand {
     Rm {
         name: String,
     },
+    /// Review and trust the setup command of a repository
+    Trust {
+        name: String,
+        /// Do not ask for confirmation
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -85,6 +94,15 @@ enum WsCommand {
         close_tabs: bool,
     },
     Ps,
+    /// Pull request and checks of a space
+    Pr {
+        space: String,
+    },
+    /// Remove spaces whose pull request was merged and nothing is using
+    Clean {
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -213,6 +231,58 @@ fn run(cli: Cli) -> Result<()> {
             client.call::<()>(Request::RepoRemove { name })?;
             out.done()
         }
+        Command::Repo(RepoCommand::Trust { name, yes }) => {
+            let setup: Option<Setup> = client.call(Request::RepoSetup { name: name.clone() })?;
+            let Some(setup) = setup else {
+                return Err(Error::NotFound("the repository declares no setup".into()));
+            };
+            if !yes {
+                eprintln!(
+                    "{name} wants to run, in every new space:\n\n  {:?}\n",
+                    setup.command
+                );
+                eprintln!("It runs with your permissions on whatever the branch contains.");
+                eprint!("Trust it? [y/N] ");
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !answer.trim().eq_ignore_ascii_case("y") {
+                    return Err(Error::invalid("not trusted"));
+                }
+            }
+            client.call::<()>(Request::RepoTrust {
+                name,
+                hash: setup.hash,
+            })?;
+            out.done()
+        }
+        Command::Ws(WsCommand::Pr { space }) => {
+            let pr: Option<PullRequest> = client.call(Request::SpacePr { space })?;
+            out.print(&pr, || match &pr {
+                Some(pr) => format!(
+                    "#{} {} {}\nchecks: {} passed, {} failed, {} pending\n{}",
+                    pr.number,
+                    pr.state.to_lowercase(),
+                    pr.title,
+                    pr.checks.passed,
+                    pr.checks.failed,
+                    pr.checks.pending,
+                    pr.url
+                ),
+                None => "no pull request".to_string(),
+            })
+        }
+        Command::Ws(WsCommand::Clean { dry_run }) => {
+            let report: Vec<CleanItem> = client.call(Request::SpaceClean { dry_run })?;
+            out.print(&report, || {
+                table(report.iter().map(|i| {
+                    vec![
+                        i.space.clone(),
+                        i.action.clone(),
+                        i.reason.clone().unwrap_or_default(),
+                    ]
+                }))
+            })
+        }
         Command::Ws(WsCommand::Create {
             repo,
             branch,
@@ -231,11 +301,16 @@ fn run(cli: Cli) -> Result<()> {
                 space.tabs.push(tab);
             }
             out.print(&space, || {
-                format!(
+                let mut text = format!(
                     "created {} at {}",
                     space.space.name,
                     space.space.path.display()
-                )
+                );
+                for note in &space.notes {
+                    text.push_str("\n  ");
+                    text.push_str(note);
+                }
+                text
             })
         }
         Command::Ws(WsCommand::List) => {

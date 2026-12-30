@@ -266,6 +266,25 @@ impl Terminal {
         }
     }
 
+    /// Something beyond the program of the tab itself is running.
+    pub fn has_children(&self) -> bool {
+        #[cfg(unix)]
+        {
+            let leader = self.pid.and_then(|p| i32::try_from(p).ok());
+            leader.is_some_and(|l| session::members(l).iter().any(|&p| p != l))
+        }
+        #[cfg(not(unix))]
+        {
+            // Unknown, so assume it does.
+            self.is_running()
+        }
+    }
+
+    /// Time since the program printed or received something.
+    pub fn idle(&self) -> Duration {
+        lock(&self.screen).last_output.elapsed()
+    }
+
     pub fn pid(&self) -> Option<u32> {
         self.pid
     }

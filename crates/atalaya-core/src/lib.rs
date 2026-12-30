@@ -2,11 +2,14 @@
 //! and the GUI are all built on top of this crate.
 
 pub mod agents;
+pub mod cleanup;
 pub mod client;
 pub mod config;
 pub mod error;
 pub mod exec;
 pub mod git;
+pub mod github;
+pub mod include;
 pub mod model;
 pub mod names;
 pub mod paths;

@@ -60,6 +60,48 @@ Hooks are exact; for Claude Code, in `~/.claude/settings.json`:
 
 The command does nothing outside an Atalaya tab.
 
+## Preparing a space
+
+A `.worktreeinclude` file in the repository lists local files to copy into new
+spaces (`*` is allowed inside a path segment):
+
+```
+.env*
+config/local
+```
+
+Entries cannot leave the repository, symlinks are not followed and existing
+files are not overwritten. Keep these files in `.gitignore`: an untracked file
+counts as uncommitted work and blocks removal.
+
+`atalaya.toml` in the repository may declare a setup command:
+
+```toml
+[setup]
+install = ["pnpm", "install"]
+```
+
+It does **not** run until you approve it with `atalaya repo trust <repo>`, and
+approval lapses when the file changes. Trusting it means running that command
+on whatever a branch contains, including its install scripts.
+
+## Pull requests and cleanup
+
+Atalaya uses your [`gh`](https://cli.github.com) session and stores no token.
+
+```sh
+atalaya ws pr project/feature-login
+atalaya ws clean --dry-run
+atalaya ws clean
+```
+
+A space is removed only when its pull request was merged into the default
+branch and there are no uncommitted changes, no commits beyond the merged one,
+no other open pull request, no running agent or process and no recent activity.
+Anything unknown keeps it. The branch is never deleted. Ignored files inside a
+removed space are deleted with it. Atalaya cannot see editors or other programs
+outside its terminals.
+
 ## Configuration
 
 `atalaya.toml` in the configuration directory (`~/.config/atalaya`, or
@@ -78,6 +120,11 @@ command = ["claude", "--remote-control"]
 [restore]
 shells = true
 agents = false   # agents only restart if you say so
+
+[cleanup]
+automatic = false     # remove merged spaces on a schedule
+interval_minutes = 30
+idle_minutes = 60
 
 [keys]             # action = key, e.g. ctrl-a, alt-x, enter, Q
 prefix = "ctrl-a"

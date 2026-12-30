@@ -90,6 +90,7 @@ pub enum Effect {
     Send(i64, Vec<u8>),
     Resize(i64, Size),
     Search(i64),
+    PullRequest(String),
     Quit,
 }
 
@@ -314,6 +315,12 @@ impl App {
                     return effects;
                 }
             }
+            Action::PullRequest => match self.selected_space().map(|s| s.space.id) {
+                Some(id) => {
+                    return vec![Effect::PullRequest(id.to_string())];
+                }
+                None => return self.say("select a space"),
+            },
             Action::Search => match self.focused_tab().or_else(|| self.selected_tab()) {
                 Some(tab) => return vec![Effect::Search(tab)],
                 None => return self.say("open a tab to search its output"),

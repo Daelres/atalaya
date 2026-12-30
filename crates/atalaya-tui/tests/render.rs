@@ -35,6 +35,7 @@ fn app() -> App {
             path: "/w".into(),
             base: None,
         },
+        notes: Vec::new(),
         tabs: vec![
             tab(1, "claude", AgentState::Blocked),
             tab(2, "codex", AgentState::Working),

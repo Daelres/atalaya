@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use atalaya_core::client::Client;
 use atalaya_core::config::{MAX_SCROLLBACK, UserConfig};
+use atalaya_core::github::PullRequest;
 use atalaya_core::model::SpaceInfo;
 use atalaya_core::paths::Paths;
 use atalaya_core::protocol::{Event, Request, Size, decode, encode};
@@ -251,6 +252,23 @@ impl Runtime {
                         lines: Some(MAX_SCROLLBACK),
                     })
                     .map(|v| self.app.open_search(v["text"].as_str().unwrap_or(""))),
+                Effect::PullRequest(space) => self
+                    .client
+                    .call::<Option<PullRequest>>(Request::SpacePr { space })
+                    .map(|pr| {
+                        self.app.message = Some(match pr {
+                            Some(pr) => format!(
+                                "PR #{} {} · checks {}✓ {}✗ {}… · {}",
+                                pr.number,
+                                pr.state.to_lowercase(),
+                                pr.checks.passed,
+                                pr.checks.failed,
+                                pr.checks.pending,
+                                pr.url
+                            ),
+                            None => "no pull request".into(),
+                        });
+                    }),
                 Effect::Call(request) => {
                     changed = true;
                     // Paths typed here are relative to where the TUI started.
@@ -261,7 +279,17 @@ impl Runtime {
                         },
                         other => other,
                     };
-                    self.client.call::<serde_json::Value>(request).map(drop)
+                    self.client.call::<serde_json::Value>(request).map(|value| {
+                        let notes: Vec<&str> = value["notes"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|n| n.as_str())
+                            .collect();
+                        if !notes.is_empty() {
+                            self.app.message = Some(notes.join(" · "));
+                        }
+                    })
                 }
             };
             match result {

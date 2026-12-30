@@ -25,6 +25,36 @@ pub struct UserConfig {
     pub restore: RestoreConfig,
     /// TUI bindings, `action = "key"`. The interface validates them.
     pub keys: BTreeMap<String, String>,
+    pub cleanup: CleanupConfig,
+    pub github: GitHubConfig,
+}
+
+/// Removal of spaces whose pull request was merged.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CleanupConfig {
+    /// Off by default: deleting worktrees unasked must be a choice.
+    pub automatic: bool,
+    pub interval_minutes: u64,
+    /// Spaces touched more recently than this are kept.
+    pub idle_minutes: u64,
+}
+
+impl Default for CleanupConfig {
+    fn default() -> Self {
+        CleanupConfig {
+            automatic: false,
+            interval_minutes: 30,
+            idle_minutes: 60,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct GitHubConfig {
+    /// Path of the GitHub CLI when it is not `gh` in `PATH`.
+    pub program: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -121,6 +121,24 @@ pub enum Request {
     RepoRemove {
         name: String,
     },
+    /// The setup command of a repository, if it declares one.
+    RepoSetup {
+        name: String,
+    },
+    /// Trusts the setup command identified by `hash`.
+    RepoTrust {
+        name: String,
+        hash: String,
+    },
+    /// Pull request of the branch of a space.
+    SpacePr {
+        space: String,
+    },
+    /// Removes spaces whose pull request was merged.
+    SpaceClean {
+        #[serde(default)]
+        dry_run: bool,
+    },
     SpaceCreate {
         repo: String,
         branch: String,

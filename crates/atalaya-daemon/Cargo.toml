@@ -13,6 +13,7 @@ ctrlc = { version = "3", features = ["termination"] }
 portable-pty = "0.9"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 vt100 = "0.16"
 
 [target.'cfg(unix)'.dependencies]

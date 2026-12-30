@@ -1,12 +1,18 @@
 //! What each request does.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use atalaya_core::config::{UserConfig, validate_command};
+use atalaya_core::cleanup::{CleanItem, Facts, keep_reason};
+use atalaya_core::config::{
+    REPO_CONFIG_FILE, RepoConfig, UserConfig, read_limited, validate_command,
+};
 use atalaya_core::git::Git;
+use atalaya_core::github::{GitHub, PullRequest};
+use atalaya_core::include::copy_included;
 use atalaya_core::model::*;
 use atalaya_core::paths::{Paths, private_dir};
 use atalaya_core::protocol::{Event, Request, Size, decode};
@@ -14,6 +20,7 @@ use atalaya_core::state::Store;
 use atalaya_core::{Error, Result, directory_name, names};
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::terminal::{Spawn, Terminal, lock};
 
@@ -49,6 +56,10 @@ impl Service {
             Request::SpaceCreate { repo, branch, base } => {
                 to_value(self.space_create(&repo, &branch, base.as_deref())?)
             }
+            Request::RepoSetup { name } => to_value(self.repo_setup(&name)?),
+            Request::RepoTrust { name, hash } => to_value(self.repo_trust(&name, &hash)?),
+            Request::SpacePr { space } => to_value(self.space_pr(&space)?),
+            Request::SpaceClean { dry_run } => to_value(self.clean(dry_run)?),
             Request::SpaceList => to_value(self.spaces()?),
             Request::SpaceRemove { space, close_tabs } => {
                 to_value(self.space_remove(&space, close_tabs)?)
@@ -131,16 +142,241 @@ impl Service {
         self.git.add_worktree(&repo.path, &path, branch, base)?;
         let path = path.canonicalize()?;
         let added = lock(&self.store).add_space(&repo.name, &name, branch, &path, base);
-        match added {
-            Ok(space) => Ok(SpaceInfo {
-                space,
-                tabs: Vec::new(),
-            }),
+        let space = match added {
+            Ok(space) => space,
             Err(e) => {
                 let _ = self.git.remove_worktree(&repo.path, &path);
-                Err(e)
+                return Err(e);
+            }
+        };
+        let notes = self.prepare(&repo, &space);
+        let tabs = lock(&self.store)
+            .tabs()?
+            .into_iter()
+            .filter(|t| t.space_id == space.id)
+            .map(|t| self.info(t))
+            .collect();
+        Ok(SpaceInfo { space, tabs, notes })
+    }
+
+    /// Copies local files and runs the trusted setup command. The space exists
+    /// either way; problems are reported as notes.
+    fn prepare(&self, repo: &Repo, space: &Space) -> Vec<String> {
+        let mut notes = Vec::new();
+        match copy_included(&repo.path, &space.path) {
+            Ok(copied) => {
+                if copied.files > 0 {
+                    notes.push(format!("copied {} local files", copied.files));
+                }
+                notes.extend(copied.skipped.iter().map(|s| format!("skipped {s}")));
+            }
+            Err(e) => notes.push(format!("local files were not copied: {e}")),
+        }
+        match self.setup_for(&repo.name, &space.path) {
+            Ok(Some(setup)) if setup.trusted => {
+                if let Err(e) = self.run_setup(space, setup.command) {
+                    notes.push(format!("setup did not start: {e}"));
+                } else {
+                    notes.push("setup is running in the \"setup\" tab".into());
+                }
+            }
+            Ok(Some(_)) => notes.push(format!(
+                "setup not run: review it with `atalaya repo trust {}`",
+                repo.name
+            )),
+            Ok(None) => {}
+            Err(e) => notes.push(format!("setup ignored: {e}")),
+        }
+        notes
+    }
+
+    /// Reads the setup command from `dir` and whether that exact file is trusted.
+    fn setup_for(&self, repo: &str, dir: &Path) -> Result<Option<Setup>> {
+        let Some(text) = read_limited(&dir.join(REPO_CONFIG_FILE))? else {
+            return Ok(None);
+        };
+        let Some(command) = RepoConfig::parse(&text)?.setup.install else {
+            return Ok(None);
+        };
+        let hash = atalaya_core::paths::hex(&Sha256::digest(text.as_bytes()));
+        let trusted = lock(&self.store).trusted_hash(repo)?.as_deref() == Some(hash.as_str());
+        Ok(Some(Setup {
+            command,
+            hash,
+            trusted,
+        }))
+    }
+
+    fn repo_setup(&self, name: &str) -> Result<Option<Setup>> {
+        let repo = lock(&self.store).repo(name)?;
+        self.setup_for(name, &repo.path)
+    }
+
+    fn repo_trust(&self, name: &str, hash: &str) -> Result<()> {
+        match self.repo_setup(name)? {
+            Some(setup) if setup.hash == hash => lock(&self.store).trust(name, hash),
+            Some(_) => Err(Error::Conflict(
+                "atalaya.toml changed since it was shown; review it again".into(),
+            )),
+            None => Err(Error::NotFound("the repository declares no setup".into())),
+        }
+    }
+
+    /// The caller holds `changes`.
+    fn run_setup(&self, space: &Space, command: Vec<String>) -> Result<()> {
+        let config = self.config()?;
+        let tab = lock(&self.store).add_tab(&Tab {
+            id: 0,
+            space_id: space.id,
+            name: "setup".into(),
+            agent: None,
+            command,
+        })?;
+        let started = self.start(&tab, space, &config, Size::default());
+        if started.is_err() {
+            lock(&self.store).remove_tab(tab.id)?;
+        }
+        started
+    }
+
+    fn github(&self, config: &UserConfig) -> Result<GitHub> {
+        GitHub::new(config.github.program.as_deref())
+    }
+
+    fn space_pr(&self, key: &str) -> Result<Option<PullRequest>> {
+        let space = lock(&self.store).space(key)?;
+        self.github(&self.config()?)?
+            .pull_request(&space.path, &space.branch)
+    }
+
+    /// Removes merged spaces that nothing is using. Also prunes worktrees.
+    pub fn clean(&self, dry_run: bool) -> Result<Vec<CleanItem>> {
+        let config = self.config()?;
+        let github = self.github(&config)?;
+        let (spaces, repos) = {
+            let store = lock(&self.store);
+            (store.spaces()?, store.repos()?)
+        };
+        let mut report = Vec::new();
+        for space in spaces {
+            let kept = |reason: String| CleanItem {
+                space: space.name.clone(),
+                action: "kept".into(),
+                reason: Some(reason),
+            };
+            // GitHub is asked outside the lock: it can take seconds.
+            let remote = (|| -> Result<_> {
+                let pr = github.pull_request(&space.path, &space.branch)?;
+                let merged = pr.as_ref().is_some_and(|p| p.state == "MERGED");
+                Ok(if merged {
+                    (
+                        pr,
+                        github.default_branch(&space.path)?,
+                        github.open_pull_requests(&space.path, &space.branch)?,
+                    )
+                } else {
+                    (pr, String::new(), 0)
+                })
+            })();
+            let (pull_request, default_branch, open_pull_requests) = match remote {
+                Ok(remote) => remote,
+                Err(e) => {
+                    report.push(kept(format!("could not ask GitHub: {e}")));
+                    continue;
+                }
+            };
+            let _guard = lock(&self.changes);
+            let local = (|| -> Result<_> {
+                let head = self.git.run(&space.path, ["rev-parse", "HEAD"])?;
+                let dirty = self.git.is_dirty(&space.path)?;
+                Ok((head.trim().to_string(), dirty))
+            })();
+            let (head, dirty) = match local {
+                Ok(local) => local,
+                Err(e) => {
+                    report.push(kept(format!("could not inspect it: {e}")));
+                    continue;
+                }
+            };
+            let idle = Duration::from_secs(config.cleanup.idle_minutes.saturating_mul(60));
+            let tabs: Vec<Tab> = lock(&self.store)
+                .tabs()?
+                .into_iter()
+                .filter(|t| t.space_id == space.id)
+                .collect();
+            let terminals: Vec<(bool, Arc<Terminal>)> = tabs
+                .iter()
+                .filter_map(|t| Some((t.agent.is_some(), self.terminal(t.id).ok()?)))
+                .filter(|(_, terminal)| terminal.is_running())
+                .collect();
+            let facts = Facts {
+                pull_request,
+                default_branch,
+                head,
+                dirty,
+                open_pull_requests,
+                busy: terminals
+                    .iter()
+                    .any(|(agent, t)| *agent || t.has_children()),
+                recently_active: terminals.iter().any(|(_, t)| t.idle() < idle)
+                    || recently_modified(&self.git, &space, idle),
+            };
+            if let Some(reason) = keep_reason(&facts) {
+                report.push(kept(reason.into()));
+                continue;
+            }
+            let mut item = CleanItem {
+                space: space.name.clone(),
+                action: "would_remove".into(),
+                reason: None,
+            };
+            if !dry_run {
+                for tab in &tabs {
+                    self.drop_terminal(tab.id);
+                }
+                let removed = repos
+                    .iter()
+                    .find(|r| r.name == space.repo)
+                    .ok_or_else(|| Error::NotFound("repository".into()))
+                    .and_then(|repo| self.git.remove_worktree(&repo.path, &space.path));
+                match removed {
+                    Ok(()) => {
+                        lock(&self.store).remove_space(space.id)?;
+                        item.action = "removed".into();
+                    }
+                    Err(e) => item = kept(e.to_string()),
+                }
+            }
+            report.push(item);
+        }
+        if !dry_run {
+            for repo in repos {
+                if let Err(e) = self.git.prune_worktrees(&repo.path) {
+                    eprintln!("prune failed: {}", e.code());
+                }
             }
         }
+        Ok(report)
+    }
+
+    /// Runs the automatic cleanup when it is enabled and due.
+    pub fn automatic_clean(&self, since_last: Duration) -> bool {
+        let Ok(config) = self.config() else {
+            return false;
+        };
+        let every = Duration::from_secs(config.cleanup.interval_minutes.max(1) * 60);
+        if !config.cleanup.automatic || since_last < every {
+            return false;
+        }
+        match self.clean(false) {
+            Ok(report) => {
+                for item in report.iter().filter(|i| i.action == "removed") {
+                    eprintln!("cleanup removed {}", item.space);
+                }
+            }
+            Err(e) => eprintln!("cleanup failed: {}", e.code()),
+        }
+        true
     }
 
     fn spaces(&self) -> Result<Vec<SpaceInfo>> {
@@ -157,6 +393,7 @@ impl Service {
                     .map(|t| self.info(t.clone()))
                     .collect(),
                 space,
+                notes: Vec::new(),
             })
             .collect())
     }
@@ -376,6 +613,18 @@ impl Service {
     pub fn subscribe(&self, id: i64) -> Result<Receiver<Event>> {
         Ok(self.terminal(id)?.subscribe())
     }
+}
+
+/// A commit, checkout or staging in the space counts as activity.
+fn recently_modified(git: &Git, space: &Space, window: Duration) -> bool {
+    let Ok(dir) = git.run(&space.path, ["rev-parse", "--absolute-git-dir"]) else {
+        return true;
+    };
+    ["HEAD", "index", "logs/HEAD"].iter().any(|name| {
+        std::fs::metadata(Path::new(dir.trim()).join(name))
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < window))
+    })
 }
 
 fn to_value(value: impl Serialize) -> Result<Value> {
