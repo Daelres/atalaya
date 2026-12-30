@@ -202,21 +202,21 @@ impl Terminal {
         rx
     }
 
-    /// Hangs up the process group and kills it if it does not leave.
+    /// Hangs up every process of the terminal session and kills what stays.
+    /// Shell jobs have their own process groups, so signalling the shell alone
+    /// would leave them orphaned.
     pub fn kill(&self) {
         #[cfg(unix)]
         {
-            let mut groups: Vec<i32> = Vec::new();
-            groups.extend(self.pid.and_then(|p| i32::try_from(p).ok()));
-            groups.extend(lock(&self.master).process_group_leader());
-            groups.retain(|&g| g > 1);
-            groups.dedup();
-            signal(&groups, libc::SIGHUP);
+            let Some(leader) = self.pid.and_then(|p| i32::try_from(p).ok()) else {
+                return;
+            };
+            session::signal(leader, libc::SIGHUP);
             let deadline = Instant::now() + Duration::from_millis(500);
-            while self.is_running() && Instant::now() < deadline {
+            while !session::members(leader).is_empty() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(10));
             }
-            signal(&groups, libc::SIGKILL);
+            session::signal(leader, libc::SIGKILL);
         }
         if self.is_running() {
             let _ = lock(&self.killer).kill();
@@ -232,13 +232,77 @@ impl Terminal {
     }
 }
 
+/// The PTY child is a session leader, and the session id stays reserved while
+/// any member lives, so matching on it cannot hit an unrelated process.
 #[cfg(unix)]
-fn signal(groups: &[i32], signal: i32) {
-    for &group in groups {
-        // SAFETY: killpg only takes integers; a vanished group returns ESRCH.
+mod session {
+    pub fn signal(leader: i32, signal: i32) {
+        let members = members(leader);
+        // SAFETY: kill and killpg only take integers; a gone target is ESRCH.
         unsafe {
-            libc::killpg(group, signal);
+            if leader > 1 {
+                libc::killpg(leader, signal);
+            }
+            for pid in members {
+                libc::kill(pid, signal);
+            }
         }
+    }
+
+    pub fn members(leader: i32) -> Vec<i32> {
+        let own = std::process::id();
+        all_pids()
+            .into_iter()
+            .filter(|&pid| pid > 1 && pid as u32 != own)
+            // SAFETY: getsid only takes an integer.
+            .filter(|&pid| unsafe { libc::getsid(pid) } == leader)
+            .filter(|&pid| !is_zombie(pid))
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn all_pids() -> Vec<i32> {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_zombie(pid: i32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| Some(s.rsplit_once(')')?.1.trim_start().starts_with('Z')))
+            .unwrap_or(false)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn all_pids() -> Vec<i32> {
+        let mut pids = vec![0i32; 8192];
+        let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(i32::MAX);
+        // SAFETY: the buffer is valid for `bytes` bytes.
+        let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        pids.truncate(usize::try_from(count).unwrap_or(0));
+        pids
+    }
+
+    // getsid fails on zombies here, so they are already filtered out.
+    #[cfg(target_os = "macos")]
+    fn is_zombie(_pid: i32) -> bool {
+        false
+    }
+
+    // Other Unixes only get the process group signal above.
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn all_pids() -> Vec<i32> {
+        Vec::new()
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn is_zombie(_pid: i32) -> bool {
+        false
     }
 }
 

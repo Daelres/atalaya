@@ -254,7 +254,8 @@ fn closing_a_tab_leaves_no_processes_and_history_is_bounded() {
     harness.space();
     let tab = harness.tab("demo/feature-x", None).tab.id;
 
-    harness.send(tab, "sleep 300 & echo child=$!\r");
+    // Its own job, ignoring hang ups: the worst case for orphans.
+    harness.send(tab, "(trap '' HUP; exec sleep 300) & echo child=$!\r");
     let pid = eventually(|| {
         harness
             .read(tab, 0)
