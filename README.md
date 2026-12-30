@@ -31,6 +31,35 @@ atalaya daemon stop
 
 Add `--json` to any command for scripts and agents.
 
+## Terminal interface
+
+```sh
+atalaya tui
+```
+
+Press `ctrl-b` to leave the terminal and give commands: `j`/`k` select, Enter
+opens, `v`/`s` split, `n` new tab, `c` new space, `/` search, `:` palette, `?`
+lists everything, `q` quits (terminals keep running). The mouse also works.
+
+## Agent states
+
+`working`, `waiting`, `blocked` (it asks you something), `attention` (finished
+while you were not looking) and `exited`. They are guessed from the screen.
+Hooks are exact; for Claude Code, in `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "atalaya agent hook working" }] }],
+    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "atalaya agent hook working" }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "atalaya agent hook blocked" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "atalaya agent hook attention" }] }]
+  }
+}
+```
+
+The command does nothing outside an Atalaya tab.
+
 ## Configuration
 
 `atalaya.toml` in the configuration directory (`~/.config/atalaya`, or
@@ -49,6 +78,10 @@ command = ["claude", "--remote-control"]
 [restore]
 shells = true
 agents = false   # agents only restart if you say so
+
+[keys]             # action = key, e.g. ctrl-a, alt-x, enter, Q
+prefix = "ctrl-a"
+quit = "Q"
 ```
 
 `ATALAYA_HOME` relocates configuration and data, which is handy for trying
@@ -60,6 +93,7 @@ Atalaya without touching your setup.
 | --- | --- |
 | `atalaya-core` | Model, configuration, state, git, protocol and client. No UI |
 | `atalaya-daemon` | Terminals and API server |
+| `atalaya-tui` | Terminal interface |
 | `atalaya-cli` | `atalaya`, `ata` and `atalayad` binaries |
 
 ## License
