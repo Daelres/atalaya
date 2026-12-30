@@ -170,7 +170,10 @@ impl Service {
                 .collect();
             (space, repo, tabs)
         };
-        let running = tabs.iter().filter(|t| self.info((*t).clone()).running).count();
+        let running = tabs
+            .iter()
+            .filter(|t| self.info((*t).clone()).running)
+            .count();
         if running > 0 && !close_tabs {
             return Err(Error::Conflict(format!(
                 "{} has {running} running tabs; close them or ask to close them",
@@ -323,9 +326,7 @@ impl Service {
                 let Some(space) = spaces.iter().find(|s| s.id == tab.space_id) else {
                     continue;
                 };
-                if allowed
-                    && let Err(e) = self.start(&tab, space, &config, Size::default())
-                {
+                if allowed && let Err(e) = self.start(&tab, space, &config, Size::default()) {
                     eprintln!("could not restore tab {}: {}", tab.id, e.code());
                 }
             }

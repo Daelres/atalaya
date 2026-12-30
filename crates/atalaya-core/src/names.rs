@@ -111,8 +111,20 @@ mod tests {
     #[test]
     fn branch_rejects_malicious_input() {
         for bad in [
-            "", "-x", "--upload-pack=sh", "../x", "a/../b", "a b", "a\nb", "x.lock", "a@{1}",
-            "/abs", "a//b", ".hidden", "HEAD", "a\u{202E}b",
+            "",
+            "-x",
+            "--upload-pack=sh",
+            "../x",
+            "a/../b",
+            "a b",
+            "a\nb",
+            "x.lock",
+            "a@{1}",
+            "/abs",
+            "a//b",
+            ".hidden",
+            "HEAD",
+            "a\u{202E}b",
         ] {
             assert!(branch(bad).is_err(), "{bad:?} should be rejected");
         }

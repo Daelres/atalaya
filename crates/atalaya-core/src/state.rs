@@ -163,10 +163,7 @@ impl Store {
     pub fn rename_tab(&self, id: i64, name: &str) -> Result<Tab> {
         self.tab(id)?;
         self.conn
-            .execute(
-                "UPDATE tabs SET name = ?2 WHERE id = ?1",
-                params![id, name],
-            )
+            .execute("UPDATE tabs SET name = ?2 WHERE id = ?1", params![id, name])
             .map_err(|e| conflict(e, "the space already has a tab with that name"))?;
         self.tab(id)
     }

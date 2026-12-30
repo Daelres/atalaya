@@ -264,7 +264,10 @@ fn closing_a_tab_leaves_no_processes_and_history_is_bounded() {
     });
     assert!(alive(&pid));
 
-    harness.send(tab, "i=0; while [ $i -lt 2000 ]; do echo line$i; i=$((i+1)); done\r");
+    harness.send(
+        tab,
+        "i=0; while [ $i -lt 2000 ]; do echo line$i; i=$((i+1)); done\r",
+    );
     let text = harness.wait_for(tab, "line1999");
     assert!(text.lines().count() <= 210, "200 history lines plus screen");
     assert!(!text.contains("line100\n"));
@@ -319,7 +322,10 @@ fn a_restart_restores_shells_but_not_commands() {
     let tabs: Vec<TabInfo> = harness.client().call(Request::TabList).unwrap();
     let running = |id| tabs.iter().find(|t| t.tab.id == id).unwrap().running;
     assert!(running(shell));
-    assert!(!running(custom), "arbitrary commands never rerun on their own");
+    assert!(
+        !running(custom),
+        "arbitrary commands never rerun on their own"
+    );
 }
 
 #[test]

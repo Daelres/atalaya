@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use crate::{Error, Result};
 
 pub fn resolve(program: &str) -> Result<PathBuf> {
-    resolve_in(program, std::env::var_os("PATH").unwrap_or_default().as_ref())
+    resolve_in(
+        program,
+        std::env::var_os("PATH").unwrap_or_default().as_ref(),
+    )
 }
 
 fn resolve_in(program: &str, path_var: &std::ffi::OsStr) -> Result<PathBuf> {
@@ -27,7 +30,9 @@ fn resolve_in(program: &str, path_var: &std::ffi::OsStr) -> Result<PathBuf> {
             }
         }
     }
-    Err(Error::NotFound(format!("program {program:?} is not in PATH")))
+    Err(Error::NotFound(format!(
+        "program {program:?} is not in PATH"
+    )))
 }
 
 #[cfg(not(windows))]

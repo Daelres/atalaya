@@ -138,7 +138,13 @@ impl Git {
         let spec = format!("{rev}^{{commit}}");
         if self.succeeds(
             repo,
-            &["rev-parse", "--verify", "--quiet", "--end-of-options", &spec],
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                &spec,
+            ],
         )? {
             Ok(())
         } else {
@@ -148,10 +154,7 @@ impl Git {
 
     /// True with staged, unstaged or untracked changes.
     pub fn is_dirty(&self, worktree: &Path) -> Result<bool> {
-        let out = self.run(
-            worktree,
-            ["status", "--porcelain", "--untracked-files=all"],
-        )?;
+        let out = self.run(worktree, ["status", "--porcelain", "--untracked-files=all"])?;
         Ok(!out.trim().is_empty())
     }
 

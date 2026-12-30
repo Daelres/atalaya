@@ -191,9 +191,16 @@ pub struct Envelope {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     /// First event: redraws the current screen.
-    Snapshot { size: Size, data: String },
-    Output { data: String },
-    Exit { code: Option<u32> },
+    Snapshot {
+        size: Size,
+        data: String,
+    },
+    Output {
+        data: String,
+    },
+    Exit {
+        code: Option<u32>,
+    },
     Ping,
 }
 
@@ -257,7 +264,12 @@ fn mac(secret: &[u8], role: Role, proto: u32, client: &str, server: &str) -> Hma
         Role::Server => b"atalaya-server",
         Role::Client => b"atalaya-client",
     };
-    for part in [role, &proto.to_be_bytes(), client.as_bytes(), server.as_bytes()] {
+    for part in [
+        role,
+        &proto.to_be_bytes(),
+        client.as_bytes(),
+        server.as_bytes(),
+    ] {
         mac.update(&(part.len() as u64).to_be_bytes());
         mac.update(part);
     }
@@ -265,7 +277,11 @@ fn mac(secret: &[u8], role: Role, proto: u32, client: &str, server: &str) -> Hma
 }
 
 pub fn proof(secret: &[u8], role: Role, proto: u32, client: &str, server: &str) -> String {
-    crate::paths::hex(&mac(secret, role, proto, client, server).finalize().into_bytes())
+    crate::paths::hex(
+        &mac(secret, role, proto, client, server)
+            .finalize()
+            .into_bytes(),
+    )
 }
 
 /// Constant time check of a proof sent by the peer.

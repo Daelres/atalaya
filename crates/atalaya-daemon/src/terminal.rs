@@ -242,7 +242,11 @@ fn signal(groups: &[i32], signal: i32) {
     }
 }
 
-fn read_output(mut reader: Box<dyn Read + Send>, screen: Arc<Mutex<Screen>>, input: SyncSender<Vec<u8>>) {
+fn read_output(
+    mut reader: Box<dyn Read + Send>,
+    screen: Arc<Mutex<Screen>>,
+    input: SyncSender<Vec<u8>>,
+) {
     let mut chunk = [0u8; 8192];
     loop {
         let read = match reader.read(&mut chunk) {

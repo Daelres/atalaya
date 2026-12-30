@@ -90,7 +90,11 @@ impl UserConfig {
                 "terminal.scrollback_lines must be at most {MAX_SCROLLBACK}"
             )));
         }
-        if self.worktrees_dir.as_ref().is_some_and(|d| !d.is_absolute()) {
+        if self
+            .worktrees_dir
+            .as_ref()
+            .is_some_and(|d| !d.is_absolute())
+        {
             return Err(Error::invalid("worktrees_dir must be an absolute path"));
         }
         let commands = self.agents.values().map(|a| &a.command);
