@@ -23,6 +23,8 @@ pub struct UserConfig {
     pub terminal: TerminalConfig,
     pub agents: BTreeMap<AgentKind, AgentConfig>,
     pub restore: RestoreConfig,
+    /// TUI bindings, `action = "key"`. The interface validates them.
+    pub keys: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -110,13 +112,7 @@ impl UserConfig {
         if let Some(custom) = self.agents.get(&agent) {
             return custom.command.clone();
         }
-        let program = match agent {
-            AgentKind::Claude => "claude",
-            AgentKind::Codex => "codex",
-            AgentKind::Gemini => "gemini",
-            AgentKind::Antigravity => "agy",
-        };
-        vec![program.to_string()]
+        vec![crate::agents::adapter(agent).program.to_string()]
     }
 
     pub fn shell_command(&self) -> Vec<String> {

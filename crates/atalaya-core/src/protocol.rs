@@ -23,7 +23,7 @@ use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-use crate::model::AgentKind;
+use crate::model::{AgentKind, AgentState};
 use crate::{Error, Result};
 
 pub const PROTO_MIN: u32 = 1;
@@ -165,6 +165,11 @@ pub enum Request {
     TabResize {
         tab: i64,
         size: Size,
+    },
+    /// State reported by an agent hook.
+    AgentHook {
+        tab: i64,
+        state: AgentState,
     },
     /// Starts a stopped tab again.
     TabStart {
