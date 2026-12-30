@@ -548,3 +548,27 @@ esac
     assert_eq!(clean(false)[0].action, "removed");
     assert!(!space.space.path.exists());
 }
+
+#[test]
+fn review_comments_reach_agents_but_never_shells_or_prompts() {
+    let harness = Harness::new();
+    fake_agent_config(&harness, false);
+    harness.space();
+    let shell = harness.tab("demo/feature-x", None).tab.id;
+    let agent = agent_tab(&harness).tab.id;
+    let comment = |tab| {
+        harness.client().call::<()>(Request::TabComment {
+            tab,
+            file: "src/a.rs".into(),
+            line: 2,
+            comment: "rename this".into(),
+        })
+    };
+    assert_eq!(comment(shell).unwrap_err().code(), "conflict");
+    wait_state(&harness, agent, AgentState::Blocked);
+    assert_eq!(comment(agent).unwrap_err().code(), "conflict");
+    harness.send(agent, "y\r");
+    wait_state(&harness, agent, AgentState::Attention);
+    comment(agent).unwrap();
+    harness.wait_for(agent, "Review comment on src/a.rs line 2: rename this");
+}

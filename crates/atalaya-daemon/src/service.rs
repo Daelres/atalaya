@@ -10,6 +10,7 @@ use atalaya_core::cleanup::{CleanItem, Facts, keep_reason};
 use atalaya_core::config::{
     REPO_CONFIG_FILE, RepoConfig, UserConfig, read_limited, validate_command,
 };
+use atalaya_core::diff::{self, Diff};
 use atalaya_core::git::Git;
 use atalaya_core::github::{GitHub, PullRequest};
 use atalaya_core::include::copy_included;
@@ -60,6 +61,16 @@ impl Service {
             Request::RepoTrust { name, hash } => to_value(self.repo_trust(&name, &hash)?),
             Request::SpacePr { space } => to_value(self.space_pr(&space)?),
             Request::SpaceClean { dry_run } => to_value(self.clean(dry_run)?),
+            Request::SpaceDiff { space } => to_value(self.space_diff(&space)?),
+            Request::TabComment {
+                tab,
+                file,
+                line,
+                comment,
+            } => {
+                self.comment(tab, &file, line, &comment)?;
+                Ok(Value::Null)
+            }
             Request::SpaceList => to_value(self.spaces()?),
             Request::SpaceRemove { space, close_tabs } => {
                 to_value(self.space_remove(&space, close_tabs)?)
@@ -139,9 +150,18 @@ impl Service {
             )));
         }
         private_dir(&parent)?;
+        // Remember where a new branch starts, for its diff.
+        let start = match base {
+            Some(base) => Some(base.to_string()),
+            None if !self.git.branch_exists(&repo.path, branch)? => {
+                let head = self.git.run(&repo.path, ["rev-parse", "HEAD"])?;
+                Some(head.trim().to_string())
+            }
+            None => None,
+        };
         self.git.add_worktree(&repo.path, &path, branch, base)?;
         let path = path.canonicalize()?;
-        let added = lock(&self.store).add_space(&repo.name, &name, branch, &path, base);
+        let added = lock(&self.store).add_space(&repo.name, &name, branch, &path, start.as_deref());
         let space = match added {
             Ok(space) => space,
             Err(e) => {
@@ -237,6 +257,50 @@ impl Service {
             lock(&self.store).remove_tab(tab.id)?;
         }
         started
+    }
+
+    fn space_diff(&self, key: &str) -> Result<Diff> {
+        let (space, repo) = {
+            let store = lock(&self.store);
+            let space = store.space(key)?;
+            let repo = store.repo(&space.repo)?;
+            (space, repo)
+        };
+        let base = match &space.base {
+            Some(base) => base.clone(),
+            None => self
+                .git
+                .run(&repo.path, ["rev-parse", "HEAD"])?
+                .trim()
+                .to_string(),
+        };
+        diff::of_worktree(&self.git, &space.path, &base)
+    }
+
+    /// Only agents receive comments: a shell would execute them. A waiting
+    /// permission prompt refuses too, because Enter would accept it.
+    fn comment(&self, id: i64, file: &str, line: u32, comment: &str) -> Result<()> {
+        let message = diff::review_comment(file, line, comment)?;
+        let tab = lock(&self.store).tab(id)?;
+        if tab.agent.is_none() {
+            return Err(Error::Conflict("comments can only go to an agent".into()));
+        }
+        let terminal = self.terminal(id)?;
+        terminal.tick();
+        if terminal.state() == AgentState::Blocked {
+            return Err(Error::Conflict(
+                "the agent is asking something; answer it first".into(),
+            ));
+        }
+        let text = if terminal.bracketed_paste() {
+            format!("\x1b[200~{message}\x1b[201~")
+        } else {
+            message
+        };
+        terminal.send(text.into_bytes())?;
+        // Sent apart so that it is not taken as part of the paste.
+        std::thread::sleep(Duration::from_millis(100));
+        terminal.send(b"\r".to_vec())
     }
 
     fn github(&self, config: &UserConfig) -> Result<GitHub> {

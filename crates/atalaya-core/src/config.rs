@@ -101,6 +101,66 @@ impl Default for RestoreConfig {
 
 pub const MAX_SCROLLBACK: usize = 20_000;
 
+/// The options an interface may change. Commands are left to the file: a UI
+/// should not be able to persist a program to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    pub scrollback_lines: usize,
+    pub restore_shells: bool,
+    pub restore_agents: bool,
+    pub cleanup_automatic: bool,
+    pub cleanup_idle_minutes: u32,
+}
+
+impl Settings {
+    pub fn of(config: &UserConfig) -> Settings {
+        Settings {
+            scrollback_lines: config.terminal.scrollback_lines,
+            restore_shells: config.restore.shells,
+            restore_agents: config.restore.agents,
+            cleanup_automatic: config.cleanup.automatic,
+            cleanup_idle_minutes: u32::try_from(config.cleanup.idle_minutes).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// Rewrites only these keys, keeping comments and everything else.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let text = read_limited(path)?.unwrap_or_default();
+        let mut doc: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|e| Error::invalid(format!("atalaya.toml: {e}")))?;
+        let lines = i64::try_from(self.scrollback_lines).unwrap_or(i64::MAX);
+        for (table, key, value) in [
+            ("terminal", "scrollback_lines", toml_edit::value(lines)),
+            ("restore", "shells", toml_edit::value(self.restore_shells)),
+            ("restore", "agents", toml_edit::value(self.restore_agents)),
+            (
+                "cleanup",
+                "automatic",
+                toml_edit::value(self.cleanup_automatic),
+            ),
+            (
+                "cleanup",
+                "idle_minutes",
+                toml_edit::value(i64::from(self.cleanup_idle_minutes)),
+            ),
+        ] {
+            let section = doc
+                .entry(table)
+                .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
+                .as_table_like_mut()
+                .ok_or_else(|| Error::invalid(format!("atalaya.toml: {table} is not a table")))?;
+            section.insert(key, value);
+        }
+        let text = doc.to_string();
+        UserConfig::parse(&text)?;
+        let temporary = path.with_extension("toml.tmp");
+        fs::write(&temporary, text)?;
+        fs::rename(&temporary, path)?;
+        Ok(())
+    }
+}
+
 impl UserConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let Some(text) = read_limited(path)? else {
@@ -250,6 +310,21 @@ mod tests {
         ] {
             assert!(UserConfig::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn saving_settings_keeps_the_rest_of_the_file() {
+        let tmp = crate::state::tests::TempDir::new();
+        let path = tmp.path().join("atalaya.toml");
+        fs::write(&path, "# mine\n[agents.claude]\ncommand = [\"claude\"]\n").unwrap();
+        let mut settings = Settings::of(&UserConfig::default());
+        settings.restore_agents = true;
+        settings.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# mine") && text.contains("[agents.claude]"));
+        assert_eq!(Settings::of(&UserConfig::load(&path).unwrap()), settings);
+        settings.scrollback_lines = 10_000_000;
+        assert!(settings.save(&path).is_err());
     }
 
     #[test]

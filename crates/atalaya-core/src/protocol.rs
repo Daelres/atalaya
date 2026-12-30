@@ -134,6 +134,17 @@ pub enum Request {
     SpacePr {
         space: String,
     },
+    /// Changes of a space since it left its base.
+    SpaceDiff {
+        space: String,
+    },
+    /// Types a review comment into the agent of a tab and sends it.
+    TabComment {
+        tab: i64,
+        file: String,
+        line: u32,
+        comment: String,
+    },
     /// Removes spaces whose pull request was merged.
     SpaceClean {
         #[serde(default)]

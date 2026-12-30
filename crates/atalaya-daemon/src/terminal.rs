@@ -266,6 +266,10 @@ impl Terminal {
         }
     }
 
+    pub fn bracketed_paste(&self) -> bool {
+        lock(&self.screen).parser.screen().bracketed_paste()
+    }
+
     /// Something beyond the program of the tab itself is running.
     pub fn has_children(&self) -> bool {
         #[cfg(unix)]

@@ -5,6 +5,7 @@ pub mod agents;
 pub mod cleanup;
 pub mod client;
 pub mod config;
+pub mod diff;
 pub mod error;
 pub mod exec;
 pub mod git;
