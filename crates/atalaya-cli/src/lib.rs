@@ -43,6 +43,8 @@ enum Command {
     Agent(AgentCommand),
     /// Spaces with their tabs and states
     Ps,
+    /// Terminal interface
+    Tui,
     /// The background process
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -177,6 +179,9 @@ fn run(cli: Cli) -> Result<()> {
     }
     if let Command::Agent(AgentCommand::Hook { state }) = &cli.command {
         return hook(*state, &paths);
+    }
+    if let Command::Tui = cli.command {
+        return atalaya_tui::run(paths);
     }
     let mut client = Client::connect_or_start(&paths)?;
 
@@ -330,7 +335,7 @@ fn run(cli: Cli) -> Result<()> {
             let agents: Vec<TabInfo> = tabs.into_iter().filter(|t| t.tab.agent.is_some()).collect();
             out.print(&agents, || table(agents.iter().map(tab_row)))
         }
-        Command::Daemon(_) | Command::Agent(AgentCommand::Hook { .. }) => {
+        Command::Tui | Command::Daemon(_) | Command::Agent(AgentCommand::Hook { .. }) => {
             unreachable!("handled before connecting")
         }
     }

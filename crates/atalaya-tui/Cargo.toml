@@ -1,0 +1,18 @@
+[package]
+name = "atalaya-tui"
+description = "Terminal interface of Atalaya"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atalaya-core.workspace = true
+ratatui = "0.30"
+serde.workspace = true
+serde_json.workspace = true
+vt100 = "0.16"
+
+[lints]
+workspace = true
