@@ -40,6 +40,7 @@ fn allowed(request: &Request) -> bool {
         | Request::RepoTrust { .. }
         | Request::TabRead { .. }
         | Request::AgentHook { .. }
+        | Request::TabPrompt { .. }
         | Request::TabAttach { .. }
         | Request::Shutdown => false,
     }

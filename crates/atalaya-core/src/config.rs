@@ -27,6 +27,28 @@ pub struct UserConfig {
     pub keys: BTreeMap<String, String>,
     pub cleanup: CleanupConfig,
     pub github: GitHubConfig,
+    pub notifications: NotificationConfig,
+    /// Prompt templates by name; `{task}` marks where the task goes.
+    pub templates: BTreeMap<String, String>,
+}
+
+/// Alerts when an agent needs attention.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotificationConfig {
+    pub enabled: bool,
+    /// Program run instead of the system notification. The title and the
+    /// message are added as its last two arguments.
+    pub command: Option<Vec<String>>,
+}
+
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        NotificationConfig {
+            enabled: true,
+            command: None,
+        }
+    }
 }
 
 /// Removal of spaces whose pull request was merged.

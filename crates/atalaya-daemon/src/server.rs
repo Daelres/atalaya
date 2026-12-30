@@ -72,6 +72,12 @@ impl Daemon {
         })
     }
 
+    /// Alerts through the desktop. The `atalayad` program turns this on.
+    pub fn with_system_notifications(self) -> Self {
+        self.service.use_system_notifications();
+        self
+    }
+
     /// Serves until a client asks for shutdown.
     pub fn serve(self) -> Result<()> {
         self.service.restore();
@@ -259,7 +265,7 @@ fn respond(
 
 /// Entry point of the `atalayad` binary.
 pub fn run(paths: Paths) -> Result<()> {
-    let daemon = Daemon::new(paths)?;
+    let daemon = Daemon::new(paths)?.with_system_notifications();
     let service = daemon.service();
     ctrlc::set_handler(move || {
         service.close_all();

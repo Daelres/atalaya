@@ -572,3 +572,42 @@ fn review_comments_reach_agents_but_never_shells_or_prompts() {
     comment(agent).unwrap();
     harness.wait_for(agent, "Review comment on src/a.rs line 2: rename this");
 }
+
+#[test]
+fn a_state_change_notifies_once_and_prompts_reach_the_agent() {
+    let harness = Harness::new();
+    fake_agent_config(&harness, false);
+    let log = harness.root.join("alerts");
+    let notifier = harness.root.join("notifier");
+    script(
+        &notifier,
+        &format!("#!/bin/sh\necho \"$1: $2\" >> '{}'\n", log.display()),
+    );
+    let mut config = std::fs::read_to_string(harness.paths.user_config()).unwrap();
+    config.push_str(&format!(
+        "[notifications]\ncommand = [{:?}]\n",
+        notifier.to_str().unwrap()
+    ));
+    std::fs::write(harness.paths.user_config(), config).unwrap();
+    harness.space();
+    let agent = agent_tab(&harness).tab.id;
+    let alerts = || std::fs::read_to_string(&log).unwrap_or_default();
+    eventually(|| (!alerts().is_empty()).then_some(()));
+    // Several monitor ticks later it is still a single alert.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        alerts(),
+        "Atalaya: claude in demo/feature-x needs your answer\n"
+    );
+
+    harness.send(agent, "y\r");
+    wait_state(&harness, agent, AgentState::Attention);
+    harness
+        .client()
+        .call::<()>(Request::TabPrompt {
+            tab: agent,
+            text: "add\ntests\x03".into(),
+        })
+        .unwrap();
+    harness.wait_for(agent, "add tests");
+}

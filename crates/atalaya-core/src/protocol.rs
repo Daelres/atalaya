@@ -138,6 +138,11 @@ pub enum Request {
     SpaceDiff {
         space: String,
     },
+    /// Types a prompt into the agent of a tab and sends it.
+    TabPrompt {
+        tab: i64,
+        text: String,
+    },
     /// Types a review comment into the agent of a tab and sends it.
     TabComment {
         tab: i64,

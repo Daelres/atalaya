@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,6 +17,7 @@ use atalaya_core::github::{GitHub, PullRequest};
 use atalaya_core::include::copy_included;
 use atalaya_core::model::*;
 use atalaya_core::paths::{Paths, private_dir};
+use atalaya_core::prompt;
 use atalaya_core::protocol::{Event, Request, Size, decode};
 use atalaya_core::state::Store;
 use atalaya_core::{Error, Result, directory_name, names};
@@ -23,6 +25,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::notify;
 use crate::terminal::{Spawn, Terminal, lock};
 
 pub struct Service {
@@ -32,6 +35,9 @@ pub struct Service {
     terminals: Mutex<HashMap<i64, Arc<Terminal>>>,
     /// Serializes changes to worktrees and tabs so checks stay true.
     changes: Mutex<()>,
+    /// Last state seen per tab, to notify only when it changes.
+    states: Mutex<HashMap<i64, AgentState>>,
+    system_notifications: AtomicBool,
 }
 
 impl Service {
@@ -41,6 +47,8 @@ impl Service {
             store: Mutex::new(Store::open(&paths.database())?),
             terminals: Mutex::default(),
             changes: Mutex::default(),
+            states: Mutex::default(),
+            system_notifications: AtomicBool::new(false),
             paths,
         })
     }
@@ -69,6 +77,10 @@ impl Service {
                 comment,
             } => {
                 self.comment(tab, &file, line, &comment)?;
+                Ok(Value::Null)
+            }
+            Request::TabPrompt { tab, text } => {
+                self.type_into_agent(tab, &prompt::clean(&text)?)?;
                 Ok(Value::Null)
             }
             Request::SpaceList => to_value(self.spaces()?),
@@ -277,13 +289,16 @@ impl Service {
         diff::of_worktree(&self.git, &space.path, &base)
     }
 
-    /// Only agents receive comments: a shell would execute them. A waiting
-    /// permission prompt refuses too, because Enter would accept it.
     fn comment(&self, id: i64, file: &str, line: u32, comment: &str) -> Result<()> {
-        let message = diff::review_comment(file, line, comment)?;
+        self.type_into_agent(id, &diff::review_comment(file, line, comment)?)
+    }
+
+    /// Only agents are typed into: a shell would execute the text. A waiting
+    /// permission prompt refuses too, because Enter would accept it.
+    fn type_into_agent(&self, id: i64, message: &str) -> Result<()> {
         let tab = lock(&self.store).tab(id)?;
         if tab.agent.is_none() {
-            return Err(Error::Conflict("comments can only go to an agent".into()));
+            return Err(Error::Conflict("this can only be sent to an agent".into()));
         }
         let terminal = self.terminal(id)?;
         terminal.tick();
@@ -295,7 +310,8 @@ impl Service {
         let text = if terminal.bracketed_paste() {
             format!("\x1b[200~{message}\x1b[201~")
         } else {
-            message
+            // Without paste mode every line break would send what precedes it.
+            message.replace('\n', " ")
         };
         terminal.send(text.into_bytes())?;
         // Sent apart so that it is not taken as part of the paste.
@@ -661,10 +677,46 @@ impl Service {
 
     /// Keeps states current even when nobody is asking.
     pub fn tick(&self) {
-        let terminals: Vec<_> = lock(&self.terminals).values().cloned().collect();
-        for terminal in terminals {
+        let terminals: Vec<_> = lock(&self.terminals)
+            .iter()
+            .map(|(id, t)| (*id, t.clone()))
+            .collect();
+        for (id, terminal) in terminals {
             terminal.tick();
+            let state = terminal.state();
+            let previous = lock(&self.states).insert(id, state);
+            if previous != Some(state)
+                && matches!(state, AgentState::Blocked | AgentState::Attention)
+            {
+                self.alert(id, state);
+            }
         }
+    }
+
+    pub fn use_system_notifications(&self) {
+        self.system_notifications.store(true, Ordering::Relaxed);
+    }
+
+    fn alert(&self, id: i64, state: AgentState) {
+        let found = (|| -> Result<_> {
+            let store = lock(&self.store);
+            let tab = store.tab(id)?;
+            let space = store.space(&tab.space_id.to_string())?;
+            Ok((tab.agent, space.name))
+        })();
+        let (Ok((Some(agent), space)), Ok(config)) = (found, self.config()) else {
+            return;
+        };
+        let what = if state == AgentState::Blocked {
+            "needs your answer"
+        } else {
+            "finished or stopped"
+        };
+        notify::send(
+            &config.notifications,
+            self.system_notifications.load(Ordering::Relaxed),
+            &format!("{} in {space} {what}", agent.as_str()),
+        );
     }
 
     fn terminal(&self, id: i64) -> Result<Arc<Terminal>> {

@@ -14,6 +14,7 @@ pub mod include;
 pub mod model;
 pub mod names;
 pub mod paths;
+pub mod prompt;
 pub mod protocol;
 pub mod state;
 pub mod status;
