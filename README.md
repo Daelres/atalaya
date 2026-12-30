@@ -102,6 +102,25 @@ Anything unknown keeps it. The branch is never deleted. Ignored files inside a
 removed space are deleted with it. Atalaya cannot see editors or other programs
 outside its terminals.
 
+## Desktop app
+
+The desktop app is a second client of the same daemon, built with
+[Tauri](https://tauri.app). It needs Node.js for the terminal component and, on
+Linux, the WebKitGTK development packages.
+
+```sh
+cd crates/atalaya-gui && npm ci --ignore-scripts && cd ../..
+cargo build --release -p atalaya-daemon -p atalaya-cli -p atalaya-gui
+./target/release/atalaya-gui
+```
+
+`atalayad` must sit next to the app, as it does in `target/release`.
+
+It manages repositories and spaces, shows terminals and agent states, the diff
+of a space with comments sent to its agent, pull request checks, cleanup and
+settings. It loads no remote content, and it cannot run commands of its own
+choosing: trusting a repository setup command stays in the CLI.
+
 ## Configuration
 
 `atalaya.toml` in the configuration directory (`~/.config/atalaya`, or
