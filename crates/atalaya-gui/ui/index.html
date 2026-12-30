@@ -1,3 +1,273 @@
 <!doctype html>
-<meta charset="utf-8">
-<title>Atalaya</title>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Atalaya</title>
+  <link rel="stylesheet" href="vendor/xterm.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Spaces and repositories">
+      <div class="sidebar-header">
+        <h1 class="app-title">Atalaya</h1>
+        <div class="sidebar-actions">
+          <button type="button" id="btn-new-space" class="btn btn-primary">New Space</button>
+          <button type="button" id="btn-cleanup" class="btn">Clean</button>
+          <button type="button" id="btn-settings" class="btn">Settings</button>
+        </div>
+      </div>
+      <div id="sidebar-tree" class="sidebar-tree" role="tree" aria-label="Repositories and spaces"></div>
+    </aside>
+
+    <main class="main-area">
+      <header class="main-header">
+        <div class="selection-info">
+          <div id="selected-space-label" class="selected-space">No space selected</div>
+          <div id="selected-tab-label" class="selected-tab"></div>
+        </div>
+        <div class="view-tabs" role="tablist" aria-label="Space views">
+          <button type="button" id="view-tab-terminal" class="view-tab" role="tab" aria-selected="true" data-view="terminal">Terminal</button>
+          <button type="button" id="view-tab-changes" class="view-tab" role="tab" aria-selected="false" data-view="changes">Changes</button>
+          <button type="button" id="view-tab-pr" class="view-tab" role="tab" aria-selected="false" data-view="pr">Pull Request</button>
+        </div>
+        <div class="tab-actions">
+          <button type="button" id="btn-new-tab" class="btn" disabled>New Tab</button>
+          <button type="button" id="btn-rename-tab" class="btn" disabled>Rename</button>
+          <button type="button" id="btn-start-tab" class="btn" disabled>Start</button>
+          <button type="button" id="btn-close-tab" class="btn btn-danger" disabled>Close</button>
+        </div>
+      </header>
+
+      <section id="panel-terminal" class="panel panel-terminal" aria-label="Terminal">
+        <div id="terminal-empty" class="empty-state">Select or create a tab to open its terminal.</div>
+        <div id="terminal-host" class="terminal-host" hidden></div>
+      </section>
+
+      <section id="panel-changes" class="panel panel-changes" aria-label="Changes" hidden>
+        <div class="panel-toolbar">
+          <button type="button" id="btn-refresh-diff" class="btn">Refresh Changes</button>
+          <span id="diff-truncated-banner" class="notice-banner" hidden>Diff output was truncated by the daemon.</span>
+        </div>
+        <div id="changes-empty" class="empty-state">Select a space to view uncommitted changes.</div>
+        <div id="changes-layout" class="changes-layout" hidden>
+          <ul id="diff-file-list" class="diff-file-list" aria-label="Changed files"></ul>
+          <div id="diff-viewer" class="diff-viewer" aria-label="File diff"></div>
+        </div>
+      </section>
+
+      <section id="panel-pr" class="panel panel-pr" aria-label="Pull Request" hidden>
+        <div class="panel-toolbar">
+          <button type="button" id="btn-refresh-pr" class="btn">Refresh PR</button>
+        </div>
+        <div id="pr-content" class="pr-content"></div>
+      </section>
+
+      <footer class="status-bar" role="status" aria-live="polite">
+        <span id="status-message" class="status-message">Ready</span>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Creation wizard dialog -->
+  <dialog id="create-space-dialog" class="modal" aria-labelledby="create-space-title">
+    <form id="create-space-form" method="dialog" class="modal-form">
+      <h2 id="create-space-title" class="modal-title">Create Space</h2>
+      <div id="wizard-step-1" class="wizard-step">
+        <p class="step-label">Step 1 of 3: Repository</p>
+        <div class="field">
+          <label for="wizard-repo-select">Existing repository</label>
+          <select id="wizard-repo-select" name="repo"></select>
+        </div>
+        <fieldset class="fieldset">
+          <legend>Or add a repository by absolute path</legend>
+          <div class="field">
+            <label for="wizard-repo-path">Repository path</label>
+            <input id="wizard-repo-path" type="text" placeholder="/path/to/repo">
+          </div>
+          <div class="field">
+            <label for="wizard-repo-name">Repository name (optional)</label>
+            <input id="wizard-repo-name" type="text" placeholder="my-repo">
+          </div>
+          <button type="button" id="btn-wizard-add-repo" class="btn">Add Repository</button>
+        </fieldset>
+      </div>
+
+      <div id="wizard-step-2" class="wizard-step" hidden>
+        <p class="step-label">Step 2 of 3: Branch</p>
+        <div class="field">
+          <label for="wizard-branch">Branch name (required)</label>
+          <input id="wizard-branch" type="text" required placeholder="feat/my-change">
+        </div>
+        <div class="field">
+          <label for="wizard-base">Base branch or ref (optional)</label>
+          <input id="wizard-base" type="text" placeholder="main">
+        </div>
+      </div>
+
+      <div id="wizard-step-3" class="wizard-step" hidden>
+        <p class="step-label">Step 3 of 3: First Tab</p>
+        <div class="field">
+          <label for="wizard-first-tab">Initial tab</label>
+          <select id="wizard-first-tab">
+            <option value="none">None</option>
+            <option value="shell" selected>Shell</option>
+            <option value="claude">Agent: claude</option>
+            <option value="codex">Agent: codex</option>
+            <option value="gemini">Agent: gemini</option>
+            <option value="antigravity">Agent: antigravity</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="wizard-step-notes" class="wizard-step" hidden>
+        <p class="step-label">Space created</p>
+        <ul id="wizard-notes-list" class="notes-list"></ul>
+      </div>
+
+      <p id="wizard-error" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-wizard-cancel" class="btn">Cancel</button>
+        <button type="button" id="btn-wizard-back" class="btn" hidden>Back</button>
+        <button type="button" id="btn-wizard-next" class="btn btn-primary">Next</button>
+        <button type="submit" id="btn-wizard-create" class="btn btn-primary" hidden>Create Space</button>
+        <button type="button" id="btn-wizard-done" class="btn btn-primary" hidden>Done</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- New tab dialog -->
+  <dialog id="new-tab-dialog" class="modal" aria-labelledby="new-tab-title">
+    <form id="new-tab-form" method="dialog" class="modal-form">
+      <h2 id="new-tab-title" class="modal-title">New Tab</h2>
+      <div class="field">
+        <label for="new-tab-name">Tab name (optional)</label>
+        <input id="new-tab-name" type="text" placeholder="shell">
+      </div>
+      <div class="field">
+        <label for="new-tab-kind">Tab type</label>
+        <select id="new-tab-kind">
+          <option value="shell">Shell</option>
+          <option value="claude">Agent: claude</option>
+          <option value="codex">Agent: codex</option>
+          <option value="gemini">Agent: gemini</option>
+          <option value="antigravity">Agent: antigravity</option>
+        </select>
+      </div>
+      <p id="new-tab-error" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-new-tab-cancel" class="btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Create Tab</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Rename tab dialog -->
+  <dialog id="rename-tab-dialog" class="modal" aria-labelledby="rename-tab-title">
+    <form id="rename-tab-form" method="dialog" class="modal-form">
+      <h2 id="rename-tab-title" class="modal-title">Rename Tab</h2>
+      <div class="field">
+        <label for="rename-tab-input">Tab name</label>
+        <input id="rename-tab-input" type="text" required>
+      </div>
+      <p id="rename-tab-error" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-rename-cancel" class="btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Comment dialog -->
+  <dialog id="comment-dialog" class="modal" aria-labelledby="comment-dialog-title">
+    <form id="comment-form" method="dialog" class="modal-form">
+      <h2 id="comment-dialog-title" class="modal-title">Send Comment to Agent</h2>
+      <p id="comment-target-label" class="muted"></p>
+      <div class="field">
+        <label for="comment-agent-select">Agent tab</label>
+        <select id="comment-agent-select"></select>
+      </div>
+      <p id="comment-no-agent" class="form-error" hidden>No agent tab exists in this space. Create an agent tab first.</p>
+      <div class="field">
+        <label for="comment-text">Comment</label>
+        <textarea id="comment-text" rows="4" required placeholder="Describe the change or question..."></textarea>
+      </div>
+      <p id="comment-error" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-comment-cancel" class="btn">Cancel</button>
+        <button type="submit" id="btn-comment-submit" class="btn btn-primary">Send Comment</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Cleanup dialog -->
+  <dialog id="cleanup-dialog" class="modal" aria-labelledby="cleanup-dialog-title">
+    <div class="modal-form">
+      <h2 id="cleanup-dialog-title" class="modal-title">Clean Up Spaces</h2>
+      <p class="muted">Dry run preview of spaces eligible for cleanup:</p>
+      <ul id="cleanup-list" class="cleanup-list"></ul>
+      <p id="cleanup-error" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-cleanup-close" class="btn">Close</button>
+        <button type="button" id="btn-cleanup-refresh" class="btn">Re-check (Dry Run)</button>
+        <button type="button" id="btn-cleanup-execute" class="btn btn-danger" disabled>Remove Eligible Spaces</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Settings dialog -->
+  <dialog id="settings-dialog" class="modal" aria-labelledby="settings-dialog-title">
+    <form id="settings-form" method="dialog" class="modal-form">
+      <h2 id="settings-dialog-title" class="modal-title">Settings</h2>
+      <div class="field">
+        <label for="setting-scrollback">Scrollback lines (0 - 20000)</label>
+        <input id="setting-scrollback" type="number" min="0" max="20000" step="1" required>
+      </div>
+      <div class="field field-checkbox">
+        <input id="setting-restore-shells" type="checkbox">
+        <label for="setting-restore-shells">Restore shell tabs on startup</label>
+      </div>
+      <div class="field field-checkbox">
+        <input id="setting-restore-agents" type="checkbox">
+        <label for="setting-restore-agents">Restore agent tabs on startup</label>
+      </div>
+      <div class="field field-checkbox">
+        <input id="setting-cleanup-auto" type="checkbox">
+        <label for="setting-cleanup-auto">Enable automatic cleanup</label>
+      </div>
+      <div class="field">
+        <label for="setting-cleanup-idle">Cleanup idle minutes (0 or greater)</label>
+        <input id="setting-cleanup-idle" type="number" min="0" step="1" required>
+      </div>
+      <p id="settings-error" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-settings-cancel" class="btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Settings</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirmation dialog -->
+  <dialog id="confirm-dialog" class="modal" aria-labelledby="confirm-title">
+    <form id="confirm-form" method="dialog" class="modal-form">
+      <h2 id="confirm-title" class="modal-title">Confirm</h2>
+      <p id="confirm-message"></p>
+      <div id="confirm-extra-row" class="field field-checkbox" hidden>
+        <input id="confirm-extra-checkbox" type="checkbox">
+        <label id="confirm-extra-label" for="confirm-extra-checkbox"></label>
+      </div>
+      <p id="confirm-error" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-confirm-cancel" class="btn">Cancel</button>
+        <button type="submit" id="btn-confirm-ok" class="btn btn-danger">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/addon-fit.js"></script>
+  <script src="lib.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
