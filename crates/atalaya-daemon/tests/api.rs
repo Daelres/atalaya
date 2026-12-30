@@ -257,11 +257,16 @@ fn closing_a_tab_leaves_no_processes_and_history_is_bounded() {
     // Its own job, ignoring hang ups: the worst case for orphans.
     harness.send(tab, "(trap '' HUP; exec sleep 300) & echo child=$!\r");
     let pid = eventually(|| {
-        harness
-            .read(tab, 0)
-            .lines()
-            .find_map(|l| l.strip_prefix("child="))
-            .map(str::to_string)
+        // A late prompt can share the line, and the echoed command has no digits.
+        harness.read(tab, 0).lines().find_map(|line| {
+            let digits: String = line
+                .split_once("child=")?
+                .1
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            (!digits.is_empty()).then_some(digits)
+        })
     });
     assert!(alive(&pid));
 
