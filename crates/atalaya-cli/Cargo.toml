@@ -1,11 +1,30 @@
 [package]
 name = "atalaya-cli"
-version = "0.1.0"
-edition = "2024"
+description = "Command line interface of Atalaya"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "atalaya"
+path = "src/bin/atalaya.rs"
 
 [[bin]]
 name = "ata"
-path = "src/main.rs"
+path = "src/bin/ata.rs"
+
+[[bin]]
+name = "atalayad"
+path = "src/bin/atalayad.rs"
 
 [dependencies]
-atalaya-core = {path = "../atalaya-core"}
+atalaya-core.workspace = true
+atalaya-daemon = { path = "../atalaya-daemon", version = "0.1.0" }
+clap = { version = "4", features = ["derive"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
