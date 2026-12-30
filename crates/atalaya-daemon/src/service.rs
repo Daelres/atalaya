@@ -375,7 +375,9 @@ impl Service {
                     .ok_or_else(|| Error::NotFound("repository".into()))?;
                 self.git.verify_worktree(&repo.path, &space.path)?;
                 let head = self.git.run(&space.path, ["rev-parse", "HEAD"])?;
-                let dirty = self.git.is_dirty(&space.path)?;
+                // Submodules count as changes: git would refuse to remove it.
+                let dirty =
+                    self.git.has_submodules(&space.path)? || self.git.is_dirty(&space.path)?;
                 let ignored_files = !config.cleanup.delete_ignored
                     && self
                         .git
@@ -519,6 +521,12 @@ impl Service {
         // Check before closing anything: a refusal must change nothing.
         if exists {
             self.git.verify_worktree(&repo.path, &space.path)?;
+        }
+        if exists && self.git.has_submodules(&space.path)? {
+            return Err(Error::Conflict(format!(
+                "{} has checked out submodules; remove it with git",
+                space.name
+            )));
         }
         if exists && self.git.is_dirty(&space.path)? {
             return Err(Error::Conflict(format!(

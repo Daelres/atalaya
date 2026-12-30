@@ -23,9 +23,9 @@ impl OscLimiter {
             self.0 = match (self.0, byte) {
                 (_, 0x1b) => State::Escape,
                 (_, 0x18 | 0x1a) => State::Ground,
-                // Control characters do not end an escape introducer.
+                // Neither control nor non-ASCII bytes end an escape introducer.
                 (State::Escape, b']') => State::Osc(0),
-                (State::Escape, 0x00..=0x1f | 0x7f) => State::Escape,
+                (State::Escape, 0x00..=0x1f | 0x7f..) => State::Escape,
                 (State::Osc(_), 0x07) => State::Ground,
                 (State::Osc(length), _) => {
                     keep = length < MAX_OSC;
@@ -51,11 +51,11 @@ mod tests {
         let normal = b"a\x1b]0;title\x07b\x1b[31mc\x1b]8;;u\x1b\\d";
         assert_eq!(limiter.filter(normal), normal);
 
-        let mut total = limiter.filter(b"\x1b\x00]").len();
+        let mut total = limiter.filter(b"\x1b\x00\x80]").len();
         for _ in 0..100 {
             total += limiter.filter(&[b'x'; 8192]).len();
         }
-        assert!(total <= MAX_OSC + 3, "{total}");
+        assert!(total <= MAX_OSC + 4, "{total}");
         assert_eq!(limiter.filter(b"\x07after"), b"\x07after");
     }
 }

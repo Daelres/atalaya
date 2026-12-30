@@ -59,7 +59,7 @@ pub fn of_worktree(git: &Git, worktree: &Path, base: &str) -> Result<Diff> {
             "--no-ext-diff",
             "--no-textconv",
             "--find-renames",
-            "--ignore-submodules=all",
+            "--ignore-submodules=dirty",
         ])
         .args(["--src-prefix=a/", "--dst-prefix=b/", fork.trim(), "--"])
         .stdout(Stdio::piped())

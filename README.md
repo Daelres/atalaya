@@ -100,7 +100,8 @@ branch and there are no uncommitted changes, no commits beyond the merged one,
 no other open pull request, no running agent or process and no recent activity.
 Anything unknown keeps it. The branch is never deleted. Ignored files inside a
 removed space are deleted with it, so cleanup keeps spaces holding ignored
-files that are not plain copies from the main work tree, unless
+files that are not plain copies from the main work tree (ignored directories
+always count), unless
 `cleanup.delete_ignored = true`. Atalaya cannot see editors or other programs
 outside its terminals.
 

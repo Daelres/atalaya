@@ -198,6 +198,17 @@ impl Git {
             .collect())
     }
 
+    /// True with a checked out submodule, which git refuses to remove.
+    pub fn has_submodules(&self, worktree: &Path) -> Result<bool> {
+        let out = self.run(worktree, ["ls-files", "--stage", "-z"])?;
+        Ok(out.split('\0').any(|entry| {
+            entry.starts_with("160000 ")
+                && entry
+                    .split_once('\t')
+                    .is_some_and(|(_, path)| worktree.join(path).join(".git").exists())
+        }))
+    }
+
     /// True with staged, unstaged or untracked changes.
     pub fn is_dirty(&self, worktree: &Path) -> Result<bool> {
         let out = self.run(
@@ -206,8 +217,8 @@ impl Git {
                 "status",
                 "--porcelain",
                 "--untracked-files=all",
-                // A submodule runs with its own configuration.
-                "--ignore-submodules=all",
+                // Looking inside a submodule would run its configuration.
+                "--ignore-submodules=dirty",
             ],
         )?;
         Ok(!out.trim().is_empty())
@@ -355,5 +366,31 @@ pub(crate) mod tests {
         );
         assert!(git.remove_worktree(&repo, &wt).is_err());
         assert!(wt.join("local").exists());
+    }
+
+    #[test]
+    fn a_checked_out_submodule_is_detected() {
+        let tmp = TempDir::new();
+        let (git, repo) = sample_repo(&tmp);
+        assert!(!git.has_submodules(&repo).unwrap());
+        let inner = repo.join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        git.run(&inner, ["init", "-q"]).unwrap();
+        git.run(
+            &inner,
+            [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "i",
+                "--allow-empty",
+            ],
+        )
+        .unwrap();
+        git.run(&repo, ["add", "inner"]).unwrap();
+        assert!(git.has_submodules(&repo).unwrap());
     }
 }

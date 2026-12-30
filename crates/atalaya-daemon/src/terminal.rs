@@ -256,7 +256,8 @@ impl Terminal {
             };
             // After the program ended, a live process with its id is a new one
             // that reused it, and so is its group.
-            if !self.is_running() && session::members(leader).contains(&leader) {
+            // SAFETY: signal 0 only asks whether the process exists.
+            if !self.is_running() && unsafe { libc::kill(leader, 0) } == 0 {
                 return;
             }
             session::signal(leader, libc::SIGHUP);
