@@ -1,0 +1,23 @@
+[package]
+name = "atalaya-gui"
+description = "Desktop interface of Atalaya"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atalaya-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2.12", features = [] }
+
+[dev-dependencies]
+atalaya-daemon = { path = "../atalaya-daemon" }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[lints]
+workspace = true

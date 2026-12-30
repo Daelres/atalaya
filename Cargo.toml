@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# The desktop app needs a webview and npm packages; build it with `-p atalaya-gui`.
+default-members = [
+    "crates/atalaya-core",
+    "crates/atalaya-daemon",
+    "crates/atalaya-cli",
+    "crates/atalaya-tui",
+]
 
 [workspace.package]
 version = "0.1.0"
