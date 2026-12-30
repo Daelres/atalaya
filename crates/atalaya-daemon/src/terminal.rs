@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use atalaya_core::ansi::OscLimiter;
 use atalaya_core::model::{AgentKind, AgentState};
 use atalaya_core::protocol::{Event, Size, encode};
 use atalaya_core::status::{ACTIVITY_WINDOW, Tracker, detect};
@@ -98,6 +99,9 @@ impl Terminal {
         builder.cwd(spec.cwd);
         builder.env("TERM", "xterm-256color");
         builder.env("COLORTERM", "truecolor");
+        // cmd.exe would otherwise run a `node.bat` found in the worktree.
+        #[cfg(windows)]
+        builder.env("NoDefaultCurrentDirectoryInExePath", "1");
         for (key, value) in spec.env {
             builder.env(key, value);
         }
@@ -250,6 +254,11 @@ impl Terminal {
             let Some(leader) = self.pid.and_then(|p| i32::try_from(p).ok()) else {
                 return;
             };
+            // After the program ended, a live process with its id is a new one
+            // that reused it, and so is its group.
+            if !self.is_running() && session::members(leader).contains(&leader) {
+                return;
+            }
             session::signal(leader, libc::SIGHUP);
             let deadline = Instant::now() + Duration::from_millis(500);
             while !session::members(leader).is_empty() && Instant::now() < deadline {
@@ -374,18 +383,20 @@ fn read_output(
     input: SyncSender<Vec<u8>>,
 ) {
     let mut chunk = [0u8; 8192];
+    let mut limiter = OscLimiter::default();
     loop {
         let read = match reader.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
+        let output = limiter.filter(&chunk[..read]);
         let reply = {
             let mut screen = lock(&screen);
-            screen.parser.process(&chunk[..read]);
+            screen.parser.process(&output);
             screen.last_output = Instant::now();
             if !screen.subscribers.is_empty() {
                 let event = Event::Output {
-                    data: encode(&chunk[..read]),
+                    data: encode(&output),
                 };
                 screen.broadcast(&event);
             }

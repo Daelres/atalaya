@@ -14,6 +14,8 @@ use crate::{Error, Result};
 const MAX_DIFF_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_UNTRACKED_BYTES: u64 = 256 * 1024;
 const MAX_COMMENT: usize = 4000;
+const MAX_FILES: usize = 500;
+const MAX_LINES: usize = 20_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -53,7 +55,12 @@ pub fn of_worktree(git: &Git, worktree: &Path, base: &str) -> Result<Diff> {
         .command(worktree)
         .args(["-c", "core.quotepath=false", "diff", "--no-color"])
         // Repository attributes must not be able to run programs.
-        .args(["--no-ext-diff", "--no-textconv", "--find-renames"])
+        .args([
+            "--no-ext-diff",
+            "--no-textconv",
+            "--find-renames",
+            "--ignore-submodules=all",
+        ])
         .args(["--src-prefix=a/", "--dst-prefix=b/", fork.trim(), "--"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -73,7 +80,20 @@ pub fn of_worktree(git: &Git, worktree: &Path, base: &str) -> Result<Diff> {
     let mut diff = parse(&String::from_utf8_lossy(&bytes));
     diff.truncated = truncated;
     add_untracked(git, worktree, &mut diff)?;
+    bound(&mut diff);
     Ok(diff)
+}
+
+/// Keeps the answer well under the size of one API message.
+fn bound(diff: &mut Diff) {
+    diff.truncated |= diff.files.len() > MAX_FILES;
+    diff.files.truncate(MAX_FILES);
+    let mut left = MAX_LINES;
+    for file in &mut diff.files {
+        diff.truncated |= file.lines.len() > left;
+        file.lines.truncate(left);
+        left -= file.lines.len();
+    }
 }
 
 fn add_untracked(git: &Git, worktree: &Path, diff: &mut Diff) -> Result<()> {
@@ -83,6 +103,9 @@ fn add_untracked(git: &Git, worktree: &Path, diff: &mut Diff) -> Result<()> {
     )?;
     let mut budget = MAX_DIFF_BYTES;
     for path in list.split('\0').filter(|p| !p.is_empty()) {
+        if diff.files.len() > MAX_FILES {
+            break;
+        }
         let full = worktree.join(path);
         let Ok(meta) = full.symlink_metadata() else {
             continue;
@@ -232,6 +255,18 @@ mod tests {
         );
         assert_eq!(diff.files[1].lines[0].new, Some(1));
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn large_diffs_are_cut() {
+        let text = format!(
+            "diff --git a/x b/x\n@@ -0,0 +1,30000 @@\n{}",
+            "+a\n".repeat(30_000)
+        );
+        let mut diff = parse(&text);
+        bound(&mut diff);
+        assert!(diff.truncated);
+        assert_eq!(diff.files[0].lines.len(), MAX_LINES);
     }
 
     #[test]

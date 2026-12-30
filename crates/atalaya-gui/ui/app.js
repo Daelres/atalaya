@@ -1126,7 +1126,7 @@
   function confirmRemoveSpace(spaceName) {
     openConfirm({
       title: 'Remove Space',
-      message: 'Remove space "' + spaceName + '"? Uncommitted changes are never discarded.',
+      message: 'Remove space "' + spaceName + '"? Uncommitted changes are never discarded, but ignored files (such as .env or build output) are deleted.',
       extraLabel: 'Close running tabs before removing',
       extraChecked: false,
       onConfirm: async (closeTabs) => {

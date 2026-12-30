@@ -11,6 +11,7 @@ use atalaya_core::client::Client;
 use atalaya_core::config::UserConfig;
 use atalaya_core::github::PullRequest;
 use atalaya_core::model::*;
+use atalaya_core::names;
 use atalaya_core::paths::Paths;
 use atalaya_core::prompt;
 use atalaya_core::protocol::{Request, encode};
@@ -98,7 +99,8 @@ enum WsCommand {
         agent: Option<AgentKind>,
     },
     List,
-    /// Remove a space. Uncommitted changes are never discarded
+    /// Remove a space. Uncommitted changes are never discarded; ignored files
+    /// are deleted with it
     Rm {
         space: String,
         #[arg(long)]
@@ -330,7 +332,7 @@ pub fn main() -> ExitCode {
                     serde_json::json!({ "error": { "code": e.code(), "message": e.to_string() } })
                 );
             } else {
-                eprintln!("error: {e}");
+                eprintln!("error: {}", names::printable(&e.to_string()));
             }
             ExitCode::FAILURE
         }
@@ -671,7 +673,8 @@ impl Output {
         let text = if self.json {
             serde_json::to_string_pretty(value)?
         } else {
-            human()
+            // Names, titles and notes come from repositories and GitHub.
+            names::printable(&human())
         };
         if !text.is_empty() {
             // A closed pipe (`| head`) is not an error.

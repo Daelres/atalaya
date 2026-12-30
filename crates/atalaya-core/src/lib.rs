@@ -2,6 +2,7 @@
 //! and the GUI are all built on top of this crate.
 
 pub mod agents;
+pub mod ansi;
 pub mod cleanup;
 pub mod client;
 pub mod config;

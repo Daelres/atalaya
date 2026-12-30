@@ -153,14 +153,69 @@ impl Git {
         }
     }
 
+    /// Refuses a worktree whose `.git` file no longer points into `repo`: its
+    /// configuration could then name programs for git to run.
+    pub fn verify_worktree(&self, repo: &Path, worktree: &Path) -> Result<()> {
+        let refused = || {
+            Error::Conflict(format!(
+                "{} is no longer linked to its repository",
+                worktree.display()
+            ))
+        };
+        let pointer = worktree.join(".git");
+        let text = crate::config::read_limited(&pointer)?.ok_or_else(refused)?;
+        let target = text.strip_prefix("gitdir:").ok_or_else(refused)?.trim();
+        let target = worktree.join(target).canonicalize()?;
+        let common = self.run(
+            repo,
+            ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        let worktrees = Path::new(common.trim()).join("worktrees").canonicalize()?;
+        if target.starts_with(worktrees) {
+            Ok(())
+        } else {
+            Err(refused())
+        }
+    }
+
+    /// Ignored files and directories, which removing a worktree deletes.
+    pub fn ignored(&self, worktree: &Path) -> Result<Vec<String>> {
+        let out = self.run(
+            worktree,
+            [
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+                "-z",
+            ],
+        )?;
+        Ok(out
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect())
+    }
+
     /// True with staged, unstaged or untracked changes.
     pub fn is_dirty(&self, worktree: &Path) -> Result<bool> {
-        let out = self.run(worktree, ["status", "--porcelain", "--untracked-files=all"])?;
+        let out = self.run(
+            worktree,
+            [
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                // A submodule runs with its own configuration.
+                "--ignore-submodules=all",
+            ],
+        )?;
         Ok(!out.trim().is_empty())
     }
 
     /// Never forces: git itself also refuses to drop modified files.
     pub fn remove_worktree(&self, repo: &Path, path: &Path) -> Result<()> {
+        self.verify_worktree(repo, path)?;
         if self.is_dirty(path)? {
             return Err(Error::Conflict(format!(
                 "{} has uncommitted changes; commit or discard them first",
@@ -278,5 +333,27 @@ pub(crate) mod tests {
         git.add_worktree(&repo, &tmp.path().join("wt"), "hooked", None)
             .unwrap();
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_replaced_git_pointer_is_refused_and_ignored_files_are_listed() {
+        let tmp = TempDir::new();
+        let (git, repo) = sample_repo(&tmp);
+        let wt = tmp.path().join("wt");
+        git.add_worktree(&repo, &wt, "topic", None).unwrap();
+        git.verify_worktree(&repo, &wt).unwrap();
+        std::fs::write(repo.join(".git/info/exclude"), "local\n").unwrap();
+        std::fs::write(wt.join("local"), "x").unwrap();
+        assert_eq!(git.ignored(&wt).unwrap(), ["local"]);
+
+        let fake = tmp.path().join("fake");
+        std::fs::create_dir(&fake).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", fake.display())).unwrap();
+        assert_eq!(
+            git.verify_worktree(&repo, &wt).unwrap_err().code(),
+            "conflict"
+        );
+        assert!(git.remove_worktree(&repo, &wt).is_err());
+        assert!(wt.join("local").exists());
     }
 }

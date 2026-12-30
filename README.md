@@ -99,7 +99,9 @@ A space is removed only when its pull request was merged into the default
 branch and there are no uncommitted changes, no commits beyond the merged one,
 no other open pull request, no running agent or process and no recent activity.
 Anything unknown keeps it. The branch is never deleted. Ignored files inside a
-removed space are deleted with it. Atalaya cannot see editors or other programs
+removed space are deleted with it, so cleanup keeps spaces holding ignored
+files that are not plain copies from the main work tree, unless
+`cleanup.delete_ignored = true`. Atalaya cannot see editors or other programs
 outside its terminals.
 
 ## Desktop app
@@ -147,6 +149,7 @@ agents = false   # agents only restart if you say so
 automatic = false     # remove merged spaces on a schedule
 interval_minutes = 30
 idle_minutes = 60
+delete_ignored = false
 
 [keys]             # action = key, e.g. ctrl-a, alt-x, enter, Q
 prefix = "ctrl-a"

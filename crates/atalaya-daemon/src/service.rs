@@ -219,7 +219,8 @@ impl Service {
             Ok(None) => {}
             Err(e) => notes.push(format!("setup ignored: {e}")),
         }
-        notes
+        // Notes quote repository content and end up in terminals.
+        notes.iter().map(|n| names::printable(n)).collect()
     }
 
     /// Reads the setup command from `dir` and whether that exact file is trusted.
@@ -286,6 +287,7 @@ impl Service {
                 .trim()
                 .to_string(),
         };
+        self.git.verify_worktree(&repo.path, &space.path)?;
         diff::of_worktree(&self.git, &space.path, &base)
     }
 
@@ -367,11 +369,22 @@ impl Service {
             };
             let _guard = lock(&self.changes);
             let local = (|| -> Result<_> {
+                let repo = repos
+                    .iter()
+                    .find(|r| r.name == space.repo)
+                    .ok_or_else(|| Error::NotFound("repository".into()))?;
+                self.git.verify_worktree(&repo.path, &space.path)?;
                 let head = self.git.run(&space.path, ["rev-parse", "HEAD"])?;
                 let dirty = self.git.is_dirty(&space.path)?;
-                Ok((head.trim().to_string(), dirty))
+                let ignored_files = !config.cleanup.delete_ignored
+                    && self
+                        .git
+                        .ignored(&space.path)?
+                        .iter()
+                        .any(|path| !is_copy(&repo.path, &space.path, path));
+                Ok((head.trim().to_string(), dirty, ignored_files))
             })();
-            let (head, dirty) = match local {
+            let (head, dirty, ignored_files) = match local {
                 Ok(local) => local,
                 Err(e) => {
                     report.push(kept(format!("could not inspect it: {e}")));
@@ -394,6 +407,7 @@ impl Service {
                 default_branch,
                 head,
                 dirty,
+                ignored_files,
                 open_pull_requests,
                 busy: terminals
                     .iter()
@@ -503,6 +517,9 @@ impl Service {
         }
         let exists = space.path.symlink_metadata().is_ok();
         // Check before closing anything: a refusal must change nothing.
+        if exists {
+            self.git.verify_worktree(&repo.path, &space.path)?;
+        }
         if exists && self.git.is_dirty(&space.path)? {
             return Err(Error::Conflict(format!(
                 "{} has uncommitted changes; commit or discard them first",
@@ -729,6 +746,18 @@ impl Service {
     pub fn subscribe(&self, id: i64) -> Result<Receiver<Event>> {
         Ok(self.terminal(id)?.subscribe())
     }
+}
+
+/// The same bytes exist in the main work tree, so deleting it loses nothing.
+fn is_copy(repo: &Path, worktree: &Path, relative: &str) -> bool {
+    let read = |root: &Path| {
+        let path = root.join(relative);
+        path.symlink_metadata()
+            .ok()
+            .filter(|m| m.is_file() && m.len() <= 1024 * 1024)?;
+        std::fs::read(path).ok()
+    };
+    read(worktree).is_some_and(|content| read(repo) == Some(content))
 }
 
 /// A commit, checkout or staging in the space counts as activity.

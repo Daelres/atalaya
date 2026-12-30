@@ -60,6 +60,8 @@ pub struct CleanupConfig {
     pub interval_minutes: u64,
     /// Spaces touched more recently than this are kept.
     pub idle_minutes: u64,
+    /// Allow removing spaces that hold ignored files, such as build output.
+    pub delete_ignored: bool,
 }
 
 impl Default for CleanupConfig {
@@ -68,6 +70,7 @@ impl Default for CleanupConfig {
             automatic: false,
             interval_minutes: 30,
             idle_minutes: 60,
+            delete_ignored: false,
         }
     }
 }
