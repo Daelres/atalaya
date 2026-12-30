@@ -28,19 +28,36 @@ pub struct Daemon {
     stopping: Arc<AtomicBool>,
     connections: Arc<AtomicUsize>,
     /// Held for the lifetime of the daemon: only one per data directory.
-    _lock: File,
+    _lock: DaemonLock,
+}
+
+/// Unlocks explicitly on drop. A child forked at the same moment briefly holds
+/// a copy of the descriptor, which would otherwise keep the lock taken.
+struct DaemonLock(File);
+
+impl DaemonLock {
+    fn acquire(paths: &Paths) -> Result<Self> {
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(paths.lock_file())?;
+        file.try_lock()
+            .map_err(|_| Error::Conflict("a daemon is already running".into()))?;
+        Ok(DaemonLock(file))
+    }
+}
+
+impl Drop for DaemonLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 impl Daemon {
     pub fn new(paths: Paths) -> Result<Self> {
         paths.ensure()?;
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(paths.lock_file())?;
-        lock.try_lock()
-            .map_err(|_| Error::Conflict("a daemon is already running".into()))?;
+        let lock = DaemonLock::acquire(&paths)?;
         let secret = paths.load_or_create_token()?;
         let service = Arc::new(Service::new(paths.clone())?);
         let listener = Listener::bind(&paths)?;
@@ -250,4 +267,24 @@ pub fn run(paths: Paths) -> Result<()> {
     })
     .map_err(|e| Error::invalid(format!("cannot install signal handler: {e}")))?;
     daemon.serve()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_the_lock_frees_it_even_with_an_inherited_descriptor() {
+        let root = std::env::temp_dir().join(format!("atalaya-lock-{}", random_hex(8).unwrap()));
+        let paths = Paths::under(root.clone());
+        paths.ensure().unwrap();
+        let lock = DaemonLock::acquire(&paths).unwrap();
+        // What a fork leaves behind until it execs.
+        let inherited = lock.0.try_clone().unwrap();
+        assert!(DaemonLock::acquire(&paths).is_err());
+        drop(lock);
+        assert!(DaemonLock::acquire(&paths).is_ok());
+        drop(inherited);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
