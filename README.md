@@ -121,6 +121,9 @@ of a space with comments sent to its agent, pull request checks, cleanup and
 settings. It loads no remote content, and it cannot run commands of its own
 choosing: trusting a repository setup command stays in the CLI.
 
+See the [user guide](docs/guide.md), the [threat model](docs/threat-model.md)
+and [measurements](docs/performance.md).
+
 ## Configuration
 
 `atalaya.toml` in the configuration directory (`~/.config/atalaya`, or
