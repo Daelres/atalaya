@@ -1,23 +1,17 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! Core of Atalaya. It has no UI dependencies: the daemon, the CLI, the TUI
+//! and the GUI are all built on top of this crate.
 
-pub fn directory_name(branch: &str) -> String {
-    branch.replace('/', "-")
-}
+pub mod client;
+pub mod config;
+pub mod error;
+pub mod exec;
+pub mod git;
+pub mod model;
+pub mod names;
+pub mod paths;
+pub mod protocol;
+pub mod state;
+pub mod transport;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-
-    #[test]
-    fn directory_name_replace_barrers() {
-        assert_eq!(directory_name("feature/login"), "feature-login")
-    }
-}
+pub use error::{Error, Result};
+pub use names::directory_name;
