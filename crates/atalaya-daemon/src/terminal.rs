@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use atalaya_core::model::{AgentKind, AgentState};
 use atalaya_core::protocol::{Event, Size, encode};
+use atalaya_core::status::{ACTIVITY_WINDOW, Tracker, detect};
 use atalaya_core::{Error, Result, exec};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
@@ -49,6 +51,9 @@ struct Screen {
     subscribers: Vec<SyncSender<Event>>,
     /// `Some` once the process ended.
     exit: Option<Option<u32>>,
+    agent: Option<AgentKind>,
+    tracker: Tracker,
+    last_output: Instant,
 }
 
 impl Screen {
@@ -72,6 +77,7 @@ pub struct Spawn<'a> {
     pub env: &'a [(&'a str, String)],
     pub size: Size,
     pub scrollback: usize,
+    pub agent: Option<AgentKind>,
 }
 
 impl Terminal {
@@ -110,6 +116,9 @@ impl Terminal {
             ),
             subscribers: Vec::new(),
             exit: None,
+            agent: spec.agent,
+            tracker: Tracker::new(spec.agent.is_some()),
+            last_output: Instant::now(),
         }));
         let (input, input_rx) = sync_channel(INPUT_QUEUE);
         let terminal = Arc::new(Terminal {
@@ -140,13 +149,42 @@ impl Terminal {
         self.exit().is_none()
     }
 
+    /// Re-evaluates the state. Returns it when it changed.
+    pub fn tick(&self) -> Option<AgentState> {
+        let mut screen = lock(&self.screen);
+        screen
+            .subscribers
+            .retain(|s| s.try_send(Event::Ping).is_ok());
+        let watched = !screen.subscribers.is_empty();
+        let idle = screen.last_output.elapsed();
+        let contents = match screen.agent {
+            Some(_) => screen.parser.screen().contents(),
+            None => String::new(),
+        };
+        // A process that has printed nothing yet is starting, not finished.
+        let detected = detect(screen.agent, &contents, idle.min(ACTIVITY_WINDOW * 2));
+        let exit = screen.exit;
+        screen.tracker.update(detected, exit, watched)
+    }
+
+    pub fn state(&self) -> AgentState {
+        lock(&self.screen).tracker.state()
+    }
+
+    pub fn hook(&self, state: AgentState) {
+        lock(&self.screen).tracker.hook(state);
+        self.tick();
+    }
+
     pub fn send(&self, bytes: Vec<u8>) -> Result<()> {
         if !self.is_running() {
             return Err(Error::Conflict("the process of this tab has ended".into()));
         }
         self.input
             .try_send(bytes)
-            .map_err(|_| Error::Conflict("the tab is not reading its input".into()))
+            .map_err(|_| Error::Conflict("the tab is not reading its input".into()))?;
+        lock(&self.screen).tracker.input();
+        Ok(())
     }
 
     pub fn resize(&self, size: Size) -> Result<()> {
@@ -199,6 +237,7 @@ impl Terminal {
             }
             None => screen.subscribers.push(tx),
         }
+        screen.tracker.seen();
         rx
     }
 
@@ -320,6 +359,7 @@ fn read_output(
         let reply = {
             let mut screen = lock(&screen);
             screen.parser.process(&chunk[..read]);
+            screen.last_output = Instant::now();
             if !screen.subscribers.is_empty() {
                 let event = Event::Output {
                     data: encode(&chunk[..read]),

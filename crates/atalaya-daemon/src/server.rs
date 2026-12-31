@@ -18,6 +18,7 @@ use crate::service::Service;
 const MAX_CONNECTIONS: usize = 128;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const HEARTBEAT: Duration = Duration::from_secs(2);
+const TICK: Duration = Duration::from_millis(500);
 
 pub struct Daemon {
     paths: Paths,
@@ -74,6 +75,14 @@ impl Daemon {
     /// Serves until a client asks for shutdown.
     pub fn serve(self) -> Result<()> {
         self.service.restore();
+        let monitor = (self.service.clone(), self.stopping.clone());
+        thread::spawn(move || {
+            let (service, stopping) = monitor;
+            while !stopping.load(Ordering::SeqCst) {
+                service.tick();
+                thread::sleep(TICK);
+            }
+        });
         loop {
             let stream = match self.listener.accept() {
                 Ok(stream) => stream,

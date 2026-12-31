@@ -75,6 +75,10 @@ impl Service {
             }
             Request::TabSend { tab, data } => to_value(self.terminal(tab)?.send(decode(&data)?)?),
             Request::TabResize { tab, size } => to_value(self.terminal(tab)?.resize(size)?),
+            Request::AgentHook { tab, state } => {
+                self.terminal(tab)?.hook(state);
+                Ok(Value::Null)
+            }
             Request::TabStart { tab } => to_value(self.tab_start(tab)?),
             Request::TabClose { tab } => to_value(self.tab_close(tab)?),
             Request::TabAttach { .. } | Request::Shutdown => {
@@ -259,6 +263,7 @@ impl Service {
             env: &env,
             size,
             scrollback: config.terminal.scrollback_lines,
+            agent: tab.agent,
         })?;
         eprintln!(
             "started tab {} (pid {})",
@@ -341,15 +346,23 @@ impl Service {
         let terminal = lock(&self.terminals).get(&tab.id).cloned();
         let exit = terminal.as_ref().and_then(|t| t.exit());
         let running = terminal.is_some() && exit.is_none();
+        let state = match &terminal {
+            Some(terminal) => terminal.state(),
+            None => AgentState::Exited,
+        };
         TabInfo {
             tab,
             running,
             exit_code: exit.flatten(),
-            state: if running {
-                AgentState::Waiting
-            } else {
-                AgentState::Exited
-            },
+            state,
+        }
+    }
+
+    /// Keeps states current even when nobody is asking.
+    pub fn tick(&self) {
+        let terminals: Vec<_> = lock(&self.terminals).values().cloned().collect();
+        for terminal in terminals {
+            terminal.tick();
         }
     }
 

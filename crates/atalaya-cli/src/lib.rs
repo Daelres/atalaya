@@ -43,6 +43,8 @@ enum Command {
     Agent(AgentCommand),
     /// Spaces with their tabs and states
     Ps,
+    /// Terminal interface
+    Tui,
     /// The background process
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -129,6 +131,16 @@ enum TabCommand {
 #[derive(Subcommand)]
 enum AgentCommand {
     Status,
+    /// Report a state from an agent hook. Silent outside an Atalaya tab
+    Hook {
+        #[arg(value_parser = parse_state)]
+        state: AgentState,
+    },
+}
+
+fn parse_state(value: &str) -> std::result::Result<AgentState, String> {
+    serde_json::from_value(serde_json::Value::String(value.to_string()))
+        .map_err(|_| "use working, waiting, blocked or attention".to_string())
 }
 
 #[derive(Subcommand)]
@@ -164,6 +176,12 @@ fn run(cli: Cli) -> Result<()> {
 
     if let Command::Daemon(command) = &cli.command {
         return daemon(command, &paths, &out);
+    }
+    if let Command::Agent(AgentCommand::Hook { state }) = &cli.command {
+        return hook(*state, &paths);
+    }
+    if let Command::Tui = cli.command {
+        return atalaya_tui::run(paths);
     }
     let mut client = Client::connect_or_start(&paths)?;
 
@@ -315,8 +333,25 @@ fn run(cli: Cli) -> Result<()> {
             let agents: Vec<TabInfo> = tabs.into_iter().filter(|t| t.tab.agent.is_some()).collect();
             out.print(&agents, || table(agents.iter().map(tab_row)))
         }
-        Command::Daemon(_) => unreachable!("handled before connecting"),
+        Command::Tui | Command::Daemon(_) | Command::Agent(AgentCommand::Hook { .. }) => {
+            unreachable!("handled before connecting")
+        }
     }
+}
+
+/// Hooks also run outside Atalaya, and agents may read their output, so this
+/// never starts anything and never prints.
+fn hook(state: AgentState, paths: &Paths) -> Result<()> {
+    let Some(tab) = std::env::var("ATALAYA_TAB_ID")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    else {
+        return Ok(());
+    };
+    if let Ok(mut client) = Client::connect(paths) {
+        client.call::<()>(Request::AgentHook { tab, state })?;
+    }
+    Ok(())
 }
 
 fn daemon(command: &DaemonCommand, paths: &Paths, out: &Output) -> Result<()> {

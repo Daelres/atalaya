@@ -342,3 +342,90 @@ fn only_one_daemon_per_data_directory() {
         "conflict"
     );
 }
+
+/// A stand-in for an agent: asks a question, then works, then goes quiet.
+const FAKE_AGENT: &str = "#!/bin/sh
+echo 'Do you want to proceed? (y/n)'
+read answer
+printf '\\033[2J\\033[H'
+echo 'esc to interrupt'
+sleep 3
+printf '\\033[2J\\033[Hdone\\n'
+sleep 300
+";
+
+fn fake_agent_config(harness: &Harness, restore: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = harness.root.join("fake-agent");
+    std::fs::write(&script, FAKE_AGENT).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        harness.paths.user_config(),
+        format!(
+            "[agents.claude]\ncommand = [{:?}]\n[restore]\nagents = {restore}\n",
+            script.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+}
+
+fn agent_tab(harness: &Harness) -> TabInfo {
+    harness
+        .client()
+        .call(Request::TabNew {
+            space: "demo/feature-x".into(),
+            name: None,
+            agent: Some(AgentKind::Claude),
+            command: None,
+            size: None,
+        })
+        .unwrap()
+}
+
+fn wait_state(harness: &Harness, tab: i64, state: AgentState) {
+    eventually(|| {
+        let tabs: Vec<TabInfo> = harness.client().call(Request::TabList).unwrap();
+        tabs.iter()
+            .any(|t| t.tab.id == tab && t.state == state)
+            .then_some(())
+    });
+}
+
+#[test]
+fn agent_states_follow_output_and_hooks() {
+    let harness = Harness::new();
+    fake_agent_config(&harness, false);
+    harness.space();
+    let tab = agent_tab(&harness).tab.id;
+
+    wait_state(&harness, tab, AgentState::Blocked);
+    harness.send(tab, "y\r");
+    wait_state(&harness, tab, AgentState::Working);
+    wait_state(&harness, tab, AgentState::Attention);
+
+    harness
+        .client()
+        .call::<()>(Request::AgentHook {
+            tab,
+            state: AgentState::Blocked,
+        })
+        .unwrap();
+    wait_state(&harness, tab, AgentState::Blocked);
+}
+
+#[test]
+fn agents_only_restart_when_configured() {
+    for restore in [false, true] {
+        let mut harness = Harness::new();
+        fake_agent_config(&harness, restore);
+        harness.space();
+        let tab = agent_tab(&harness).tab.id;
+        harness.stop();
+        harness.start();
+        let tabs: Vec<TabInfo> = harness.client().call(Request::TabList).unwrap();
+        assert_eq!(
+            tabs.iter().find(|t| t.tab.id == tab).unwrap().running,
+            restore
+        );
+    }
+}
