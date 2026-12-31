@@ -1,0 +1,17 @@
+//! Core of Atalaya. It has no UI dependencies: the daemon, the CLI, the TUI
+//! and the GUI are all built on top of this crate.
+
+pub mod client;
+pub mod config;
+pub mod error;
+pub mod exec;
+pub mod git;
+pub mod model;
+pub mod names;
+pub mod paths;
+pub mod protocol;
+pub mod state;
+pub mod transport;
+
+pub use error::{Error, Result};
+pub use names::directory_name;

@@ -1,0 +1,344 @@
+//! End to end over the real socket, with real git and a real PTY.
+#![cfg(unix)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use atalaya_core::client::Client;
+use atalaya_core::model::*;
+use atalaya_core::paths::{Paths, random_hex};
+use atalaya_core::protocol::*;
+use atalaya_core::transport;
+use atalaya_daemon::Daemon;
+
+struct Harness {
+    root: PathBuf,
+    paths: Paths,
+    daemon: Option<JoinHandle<()>>,
+}
+
+impl Harness {
+    fn new() -> Self {
+        // Short on purpose: Unix socket paths are limited to about 100 bytes.
+        let root = PathBuf::from("/tmp").join(format!("at-{}", random_hex(6).unwrap()));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = Paths::under(root.join("home"));
+        paths.ensure().unwrap();
+        std::fs::write(
+            paths.user_config(),
+            "[terminal]\nshell = [\"/bin/sh\"]\nscrollback_lines = 200\n",
+        )
+        .unwrap();
+        let mut harness = Harness {
+            root,
+            paths,
+            daemon: None,
+        };
+        harness.start();
+        harness
+    }
+
+    fn start(&mut self) {
+        let daemon = Daemon::new(self.paths.clone()).unwrap();
+        self.daemon = Some(thread::spawn(move || daemon.serve().unwrap()));
+    }
+
+    fn stop(&mut self) {
+        if let Some(handle) = self.daemon.take() {
+            self.client().call::<()>(Request::Shutdown).unwrap();
+            handle.join().unwrap();
+        }
+    }
+
+    fn client(&self) -> Client {
+        Client::connect(&self.paths).unwrap()
+    }
+
+    fn repo(&self) -> PathBuf {
+        let repo = self.root.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "Test"],
+            &["config", "user.email", "test@example.invalid"],
+            &["config", "commit.gpgsign", "false"],
+            &["commit", "-q", "--allow-empty", "-m", "init"],
+        ] {
+            git(&repo, args);
+        }
+        repo
+    }
+
+    fn space(&self) -> SpaceInfo {
+        let repo = self.repo();
+        let mut client = self.client();
+        client
+            .call::<Repo>(Request::RepoAdd {
+                path: repo,
+                name: Some("demo".into()),
+            })
+            .unwrap();
+        client
+            .call(Request::SpaceCreate {
+                repo: "demo".into(),
+                branch: "feature/x".into(),
+                base: None,
+            })
+            .unwrap()
+    }
+
+    fn tab(&self, space: &str, command: Option<Vec<String>>) -> TabInfo {
+        self.client()
+            .call(Request::TabNew {
+                space: space.into(),
+                name: None,
+                agent: None,
+                command,
+                size: Some(Size { rows: 10, cols: 80 }),
+            })
+            .unwrap()
+    }
+
+    fn read(&self, tab: i64, lines: usize) -> String {
+        let value: serde_json::Value = self
+            .client()
+            .call(Request::TabRead {
+                tab,
+                lines: Some(lines),
+            })
+            .unwrap();
+        value["text"].as_str().unwrap().to_string()
+    }
+
+    fn send(&self, tab: i64, text: &str) {
+        self.client()
+            .call::<()>(Request::TabSend {
+                tab,
+                data: encode(text.as_bytes()),
+            })
+            .unwrap();
+    }
+
+    fn wait_for(&self, tab: i64, needle: &str) -> String {
+        eventually(|| {
+            let text = self.read(tab, 500);
+            text.contains(needle).then_some(text)
+        })
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            self.stop();
+        }
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+fn eventually<T>(mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "timed out");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn rejects_clients_without_the_secret() {
+    let harness = Harness::new();
+
+    let wrong = transport::connect(&harness.paths).unwrap();
+    let error = Client::handshake(wrong, b"not the secret").err().unwrap();
+    assert_eq!(error.code(), "auth");
+
+    // A request without a handshake is dropped unanswered.
+    let mut raw = transport::connect(&harness.paths).unwrap();
+    raw.write_all(b"{\"id\":1,\"method\":\"space_list\"}\n")
+        .unwrap();
+    let mut line = String::new();
+    let read = BufReader::new(raw).read_line(&mut line).unwrap_or(0);
+    assert_eq!((read, line.as_str()), (0, ""));
+
+    // A forged proof does not open the session either.
+    let mut reader = BufReader::new(transport::connect(&harness.paths).unwrap());
+    let hello = ClientHello {
+        proto_min: 1,
+        proto_max: 1,
+        nonce: "a".repeat(64),
+    };
+    write_message(reader.get_mut(), &hello).unwrap();
+    let _: ServerHello = read_message(&mut reader, MAX_RESPONSE).unwrap();
+    write_message(
+        reader.get_mut(),
+        &ClientAuth {
+            mac: "00".repeat(32),
+        },
+    )
+    .unwrap();
+    assert!(read_frame(&mut reader, MAX_RESPONSE).unwrap().is_none());
+}
+
+#[test]
+fn reports_incompatible_protocol_versions() {
+    let harness = Harness::new();
+    let mut reader = BufReader::new(transport::connect(&harness.paths).unwrap());
+    let hello = ClientHello {
+        proto_min: 9,
+        proto_max: 9,
+        nonce: "a".repeat(64),
+    };
+    write_message(reader.get_mut(), &hello).unwrap();
+    let error: ErrorBody = read_message(&mut reader, MAX_RESPONSE).unwrap();
+    assert_eq!(error.code, "unsupported_version");
+}
+
+#[test]
+fn a_space_runs_tabs_and_is_protected() {
+    let harness = Harness::new();
+    let space = harness.space();
+    assert_eq!(space.space.name, "demo/feature-x");
+    let tab = harness.tab("demo/feature-x", None);
+    assert!(tab.running);
+
+    harness.send(tab.tab.id, "echo tab=$ATALAYA_TAB_ID; pwd\r");
+    let text = harness.wait_for(tab.tab.id, &format!("tab={}", tab.tab.id));
+    assert!(!text.contains('\x1b'), "read returns plain text");
+
+    let mut client = harness.client();
+    let remove = |client: &mut Client, close_tabs| {
+        client.call::<()>(Request::SpaceRemove {
+            space: "demo/feature-x".into(),
+            close_tabs,
+        })
+    };
+    assert_eq!(remove(&mut client, false).unwrap_err().code(), "conflict");
+    std::fs::write(space.space.path.join("wip"), "x").unwrap();
+    assert_eq!(remove(&mut client, true).unwrap_err().code(), "conflict");
+    let tabs: Vec<TabInfo> = client.call(Request::TabList).unwrap();
+    assert!(tabs[0].running, "a refused removal changes nothing");
+
+    std::fs::remove_file(space.space.path.join("wip")).unwrap();
+    remove(&mut client, true).unwrap();
+    assert!(!space.space.path.exists());
+}
+
+#[test]
+fn closing_a_tab_leaves_no_processes_and_history_is_bounded() {
+    let harness = Harness::new();
+    harness.space();
+    let tab = harness.tab("demo/feature-x", None).tab.id;
+
+    // Its own job, ignoring hang ups: the worst case for orphans.
+    harness.send(tab, "(trap '' HUP; exec sleep 300) & echo child=$!\r");
+    let pid = eventually(|| {
+        // A late prompt can share the line, and the echoed command has no digits.
+        harness.read(tab, 0).lines().find_map(|line| {
+            let digits: String = line
+                .split_once("child=")?
+                .1
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            (!digits.is_empty()).then_some(digits)
+        })
+    });
+    assert!(alive(&pid));
+
+    harness.send(
+        tab,
+        "i=0; while [ $i -lt 2000 ]; do echo line$i; i=$((i+1)); done\r",
+    );
+    let text = harness.wait_for(tab, "line1999");
+    assert!(text.lines().count() <= 210, "200 history lines plus screen");
+    assert!(!text.contains("line100\n"));
+
+    harness
+        .client()
+        .call::<()>(Request::TabClose { tab })
+        .unwrap();
+    eventually(|| (!alive(&pid)).then_some(()));
+}
+
+#[test]
+fn attach_replays_the_screen_and_reports_the_exit() {
+    let harness = Harness::new();
+    harness.space();
+    let tab = harness.tab("demo/feature-x", None).tab.id;
+    harness.send(tab, "echo before-attach\r");
+    harness.wait_for(tab, "before-attach");
+
+    let mut events = harness.client().attach(tab).unwrap();
+    let Some(Ok(Event::Snapshot { data, .. })) = events.next() else {
+        panic!("snapshot first");
+    };
+    assert!(String::from_utf8_lossy(&decode(&data).unwrap()).contains("before-attach"));
+
+    harness.send(tab, "exit 7\r");
+    let code = events
+        .find_map(|e| match e.unwrap() {
+            Event::Exit { code } => Some(code),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(code, Some(7));
+}
+
+#[test]
+fn a_restart_restores_shells_but_not_commands() {
+    let mut harness = Harness::new();
+    harness.space();
+    let shell = harness.tab("demo/feature-x", None).tab.id;
+    let custom = harness
+        .tab(
+            "demo/feature-x",
+            Some(vec!["/bin/sleep".into(), "300".into()]),
+        )
+        .tab
+        .id;
+
+    harness.stop();
+    harness.start();
+
+    let tabs: Vec<TabInfo> = harness.client().call(Request::TabList).unwrap();
+    let running = |id| tabs.iter().find(|t| t.tab.id == id).unwrap().running;
+    assert!(running(shell));
+    assert!(
+        !running(custom),
+        "arbitrary commands never rerun on their own"
+    );
+}
+
+#[test]
+fn only_one_daemon_per_data_directory() {
+    let harness = Harness::new();
+    assert_eq!(
+        Daemon::new(harness.paths.clone()).err().unwrap().code(),
+        "conflict"
+    );
+}

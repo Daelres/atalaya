@@ -1,0 +1,22 @@
+[package]
+name = "atalaya-daemon"
+description = "Background process of Atalaya: terminals, worktrees and the local API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atalaya-core.workspace = true
+ctrlc = { version = "3", features = ["termination"] }
+portable-pty = "0.9"
+serde.workspace = true
+serde_json.workspace = true
+vt100 = "0.16"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true
