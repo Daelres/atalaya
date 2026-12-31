@@ -1,8 +1,9 @@
 //! Runs the real binaries: the CLI must start the daemon by itself.
 #![cfg(unix)]
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 struct Home(PathBuf);
@@ -90,4 +91,30 @@ fn creates_a_space_and_drives_a_tab() {
     assert!(!success);
     assert_eq!(error["error"]["code"], "conflict");
     home.ok(&["ws", "rm", "demo/topic", "--close-tabs"]);
+}
+
+#[test]
+fn rejects_oversized_stdin_instead_of_truncating_it() {
+    let root = PathBuf::from(format!("/tmp/at-stdin-{}", std::process::id()));
+    let home = Home(root);
+    home.ok(&["daemon", "start"]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atalaya"))
+        .env("ATALAYA_HOME", home.0.join("home"))
+        .args(["--json", "tab", "send", "1", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The write fails if the CLI exits before reading everything.
+    let _ = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&vec![b'a'; 512 * 1024 + 1]);
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    // There is no tab 1: the size must be rejected before anything is sent.
+    assert_eq!(error["error"]["code"], "invalid", "{error}");
 }

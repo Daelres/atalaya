@@ -289,9 +289,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Tab(TabCommand::Send { tab, text, enter }) => {
             let mut bytes = if text == "-" {
-                let mut buffer = Vec::new();
-                std::io::stdin().take(512 * 1024).read_to_end(&mut buffer)?;
-                buffer
+                read_input(std::io::stdin().lock())?
             } else {
                 text.into_bytes()
             };
@@ -342,6 +340,23 @@ fn daemon(command: &DaemonCommand, paths: &Paths, out: &Output) -> Result<()> {
             })
         }
     }
+}
+
+/// Largest text `tab send -` accepts. Encoded, it stays within one request.
+const MAX_INPUT: usize = 512 * 1024;
+
+/// Reads the whole input or fails: a truncated prompt or command must never
+/// reach a terminal.
+fn read_input(input: impl Read) -> Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    input.take(MAX_INPUT as u64 + 1).read_to_end(&mut buffer)?;
+    if buffer.len() > MAX_INPUT {
+        return Err(Error::invalid(format!(
+            "input is larger than {} KiB; nothing was sent",
+            MAX_INPUT / 1024
+        )));
+    }
+    Ok(buffer)
 }
 
 fn tab_row(tab: &TabInfo) -> Vec<String> {
@@ -397,5 +412,17 @@ impl Output {
 
     fn done(&self) -> Result<()> {
         self.print(&serde_json::json!({ "ok": true }), String::new)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_is_read_whole_up_to_the_limit() {
+        let exact = vec![b'a'; MAX_INPUT];
+        assert_eq!(read_input(exact.as_slice()).unwrap(), exact);
+        assert!(read_input(vec![b'a'; MAX_INPUT + 1].as_slice()).is_err());
     }
 }
