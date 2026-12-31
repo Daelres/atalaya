@@ -25,6 +25,21 @@ impl Client {
         Self::handshake(stream, &paths.load_token()?)
     }
 
+    /// `None` only when nothing is listening. Every other failure, including a
+    /// rejected handshake, is an error: a daemon may well be running.
+    pub fn connect_if_running(paths: &Paths) -> Result<Option<Self>> {
+        use std::io::ErrorKind::{ConnectionRefused, NotFound};
+
+        let stream = match transport::connect(paths) {
+            Ok(stream) => stream,
+            Err(Error::Io(e)) if matches!(e.kind(), NotFound | ConnectionRefused) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(Some(Self::handshake(stream, &paths.load_token()?)?))
+    }
+
     /// Connects, starting the daemon next to the current executable if needed.
     pub fn connect_or_start(paths: &Paths) -> Result<Self> {
         match Self::connect(paths) {

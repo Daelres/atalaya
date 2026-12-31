@@ -325,16 +325,14 @@ fn daemon(command: &DaemonCommand, paths: &Paths, out: &Output) -> Result<()> {
             Client::connect_or_start(paths)?;
             out.done()
         }
-        DaemonCommand::Stop => match Client::connect(paths) {
-            Ok(mut client) => {
+        DaemonCommand::Stop => {
+            if let Some(mut client) = Client::connect_if_running(paths)? {
                 client.call::<()>(Request::Shutdown)?;
-                out.done()
             }
-            Err(Error::Io(_) | Error::Auth(_)) => out.done(),
-            Err(e) => Err(e),
-        },
+            out.done()
+        }
         DaemonCommand::Status => {
-            let running = Client::connect(paths).is_ok();
+            let running = Client::connect_if_running(paths)?.is_some();
             out.print(&serde_json::json!({ "running": running }), || {
                 if running { "running" } else { "stopped" }.to_string()
             })

@@ -93,6 +93,54 @@ fn creates_a_space_and_drives_a_tab() {
     home.ok(&["ws", "rm", "demo/topic", "--close-tabs"]);
 }
 
+struct Restore(PathBuf, Vec<u8>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.0, &self.1);
+    }
+}
+
+#[test]
+fn stop_and_status_report_a_daemon_they_cannot_authenticate_to() {
+    let root = PathBuf::from(format!("/tmp/at-auth-{}", std::process::id()));
+    let home = Home(root);
+    home.ok(&["daemon", "start"]);
+    let token = home.0.join("home/data/token");
+    let secret = std::fs::read(&token).unwrap();
+    // Dropped before `home`, so a failed assertion cannot leak the daemon.
+    let _restore = Restore(token.clone(), secret.clone());
+
+    // Same file, same permissions, different secret.
+    std::fs::write(&token, "0".repeat(secret.len())).unwrap();
+    for command in ["stop", "status"] {
+        let (success, error) = home.run(&["daemon", command]);
+        assert!(!success, "{command} hid a running daemon: {error}");
+        assert_eq!(error["error"]["code"], "auth");
+    }
+
+    // Moved, not deleted: a rewritten file would not be private.
+    let hidden = token.with_extension("hidden");
+    std::fs::rename(&token, &hidden).unwrap();
+    for command in ["stop", "status"] {
+        let (success, error) = home.run(&["daemon", command]);
+        assert!(!success, "{command} hid a running daemon: {error}");
+    }
+
+    std::fs::rename(&hidden, &token).unwrap();
+    std::fs::write(&token, &secret).unwrap();
+    assert_eq!(home.ok(&["daemon", "status"])["running"], true);
+    home.ok(&["daemon", "stop"]);
+    // Stopping an already stopped daemon is not an error.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // A daemon that is still shutting down may refuse the handshake.
+    while home.run(&["daemon", "status"]).1["running"] != false {
+        assert!(Instant::now() < deadline, "still running");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    home.ok(&["daemon", "stop"]);
+}
+
 #[test]
 fn rejects_oversized_stdin_instead_of_truncating_it() {
     let root = PathBuf::from(format!("/tmp/at-stdin-{}", std::process::id()));
