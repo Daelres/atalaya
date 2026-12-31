@@ -23,7 +23,7 @@ use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-use crate::model::AgentKind;
+use crate::model::{AgentKind, AgentState};
 use crate::{Error, Result};
 
 pub const PROTO_MIN: u32 = 1;
@@ -121,6 +121,35 @@ pub enum Request {
     RepoRemove {
         name: String,
     },
+    /// The setup command of a repository, if it declares one.
+    RepoSetup {
+        name: String,
+    },
+    /// Trusts the setup command identified by `hash`.
+    RepoTrust {
+        name: String,
+        hash: String,
+    },
+    /// Pull request of the branch of a space.
+    SpacePr {
+        space: String,
+    },
+    /// Changes of a space since it left its base.
+    SpaceDiff {
+        space: String,
+    },
+    /// Types a review comment into the agent of a tab and sends it.
+    TabComment {
+        tab: i64,
+        file: String,
+        line: u32,
+        comment: String,
+    },
+    /// Removes spaces whose pull request was merged.
+    SpaceClean {
+        #[serde(default)]
+        dry_run: bool,
+    },
     SpaceCreate {
         repo: String,
         branch: String,
@@ -165,6 +194,11 @@ pub enum Request {
     TabResize {
         tab: i64,
         size: Size,
+    },
+    /// State reported by an agent hook.
+    AgentHook {
+        tab: i64,
+        state: AgentState,
     },
     /// Starts a stopped tab again.
     TabStart {

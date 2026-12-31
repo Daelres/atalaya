@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "The window may call Atalaya's own commands and nothing else.",
+  "windows": ["main"],
+  "permissions": []
+}

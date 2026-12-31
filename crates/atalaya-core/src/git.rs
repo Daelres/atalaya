@@ -34,6 +34,7 @@ impl Git {
             .args(["-c", &format!("core.hooksPath={NULL_DEVICE}")])
             .args(["-c", "core.fsmonitor=false"])
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_OPTIONAL_LOCKS", "0")
             .env("LC_ALL", "C")
             .stdin(Stdio::null());
         for var in [

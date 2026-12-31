@@ -342,3 +342,233 @@ fn only_one_daemon_per_data_directory() {
         "conflict"
     );
 }
+
+/// A stand-in for an agent: asks a question, then works, then goes quiet.
+const FAKE_AGENT: &str = "#!/bin/sh
+echo 'Do you want to proceed? (y/n)'
+read answer
+printf '\\033[2J\\033[H'
+echo 'esc to interrupt'
+sleep 3
+printf '\\033[2J\\033[Hdone\\n'
+sleep 300
+";
+
+fn fake_agent_config(harness: &Harness, restore: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = harness.root.join("fake-agent");
+    std::fs::write(&script, FAKE_AGENT).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        harness.paths.user_config(),
+        format!(
+            "[agents.claude]\ncommand = [{:?}]\n[restore]\nagents = {restore}\n",
+            script.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+}
+
+fn agent_tab(harness: &Harness) -> TabInfo {
+    harness
+        .client()
+        .call(Request::TabNew {
+            space: "demo/feature-x".into(),
+            name: None,
+            agent: Some(AgentKind::Claude),
+            command: None,
+            size: None,
+        })
+        .unwrap()
+}
+
+fn wait_state(harness: &Harness, tab: i64, state: AgentState) {
+    eventually(|| {
+        let tabs: Vec<TabInfo> = harness.client().call(Request::TabList).unwrap();
+        tabs.iter()
+            .any(|t| t.tab.id == tab && t.state == state)
+            .then_some(())
+    });
+}
+
+#[test]
+fn agent_states_follow_output_and_hooks() {
+    let harness = Harness::new();
+    fake_agent_config(&harness, false);
+    harness.space();
+    let tab = agent_tab(&harness).tab.id;
+
+    wait_state(&harness, tab, AgentState::Blocked);
+    harness.send(tab, "y\r");
+    wait_state(&harness, tab, AgentState::Working);
+    wait_state(&harness, tab, AgentState::Attention);
+
+    harness
+        .client()
+        .call::<()>(Request::AgentHook {
+            tab,
+            state: AgentState::Blocked,
+        })
+        .unwrap();
+    wait_state(&harness, tab, AgentState::Blocked);
+}
+
+#[test]
+fn agents_only_restart_when_configured() {
+    for restore in [false, true] {
+        let mut harness = Harness::new();
+        fake_agent_config(&harness, restore);
+        harness.space();
+        let tab = agent_tab(&harness).tab.id;
+        harness.stop();
+        harness.start();
+        let tabs: Vec<TabInfo> = harness.client().call(Request::TabList).unwrap();
+        assert_eq!(
+            tabs.iter().find(|t| t.tab.id == tab).unwrap().running,
+            restore
+        );
+    }
+}
+
+fn script(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn setup_runs_only_after_trusting_the_exact_file() {
+    let harness = Harness::new();
+    let repo = harness.repo();
+    std::fs::write(
+        repo.join("atalaya.toml"),
+        "[setup]\ninstall = [\"/usr/bin/touch\", \"installed\"]\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "atalaya.toml"]);
+    git(&repo, &["commit", "-qm", "setup"]);
+    std::fs::write(repo.join(".worktreeinclude"), "local.env\n").unwrap();
+    std::fs::write(repo.join("local.env"), "A=1").unwrap();
+    let mut client = harness.client();
+    client
+        .call::<Repo>(Request::RepoAdd {
+            path: repo,
+            name: Some("demo".into()),
+        })
+        .unwrap();
+    let create = |client: &mut Client, branch: &str| -> SpaceInfo {
+        client
+            .call(Request::SpaceCreate {
+                repo: "demo".into(),
+                branch: branch.into(),
+                base: None,
+            })
+            .unwrap()
+    };
+
+    let first = create(&mut client, "one");
+    assert!(first.tabs.is_empty());
+    assert!(first.notes.iter().any(|n| n.contains("repo trust demo")));
+    assert!(first.space.path.join("local.env").exists());
+    assert!(!first.space.path.join("installed").exists());
+
+    let trust = |client: &mut Client, hash: &str| {
+        client.call::<()>(Request::RepoTrust {
+            name: "demo".into(),
+            hash: hash.into(),
+        })
+    };
+    assert_eq!(trust(&mut client, "stale").unwrap_err().code(), "conflict");
+    let setup: Option<Setup> = client
+        .call(Request::RepoSetup {
+            name: "demo".into(),
+        })
+        .unwrap();
+    trust(&mut client, &setup.unwrap().hash).unwrap();
+
+    let second = create(&mut client, "two");
+    assert_eq!(second.tabs[0].tab.name, "setup");
+    eventually(|| second.space.path.join("installed").exists().then_some(()));
+}
+
+#[test]
+fn cleanup_removes_only_merged_and_unused_spaces() {
+    let harness = Harness::new();
+    let space = harness.space();
+    let head = Command::new("git")
+        .arg("-C")
+        .arg(&space.space.path)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let head = String::from_utf8(head.stdout).unwrap().trim().to_string();
+    let gh = harness.root.join("fake-gh");
+    let state = harness.root.join("pr-state");
+    script(
+        &gh,
+        &format!(
+            "#!/bin/sh
+case \"$1 $2\" in
+  'pr view') printf '{{\"number\":1,\"title\":\"t\",\"url\":\"u\",\"state\":\"%s\",\"baseRefName\":\"main\",\"headRefOid\":\"{head}\"}}' \"$(cat '{}')\" ;;
+  'pr list') echo '[]' ;;
+  'repo view') echo '{{\"defaultBranchRef\":{{\"name\":\"main\"}}}}' ;;
+esac
+",
+            state.display()
+        ),
+    );
+    std::fs::write(
+        harness.paths.user_config(),
+        format!(
+            "[terminal]\nshell = [\"/bin/sh\"]\n[cleanup]\nidle_minutes = 0\n[github]\nprogram = {:?}\n",
+            gh.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let clean = |dry_run| -> Vec<atalaya_core::cleanup::CleanItem> {
+        harness
+            .client()
+            .call(Request::SpaceClean { dry_run })
+            .unwrap()
+    };
+
+    std::fs::write(&state, "OPEN").unwrap();
+    assert_eq!(clean(false)[0].action, "kept");
+
+    std::fs::write(&state, "MERGED").unwrap();
+    let tab = harness.tab("demo/feature-x", None).tab.id;
+    harness.send(tab, "sleep 30\r");
+    eventually(|| {
+        (clean(true)[0].reason.as_deref() == Some("a process is running in it")).then_some(())
+    });
+    harness.send(tab, "\x03");
+    eventually(|| (clean(true)[0].action == "would_remove").then_some(()));
+    assert!(space.space.path.exists(), "a dry run removes nothing");
+
+    assert_eq!(clean(false)[0].action, "removed");
+    assert!(!space.space.path.exists());
+}
+
+#[test]
+fn review_comments_reach_agents_but_never_shells_or_prompts() {
+    let harness = Harness::new();
+    fake_agent_config(&harness, false);
+    harness.space();
+    let shell = harness.tab("demo/feature-x", None).tab.id;
+    let agent = agent_tab(&harness).tab.id;
+    let comment = |tab| {
+        harness.client().call::<()>(Request::TabComment {
+            tab,
+            file: "src/a.rs".into(),
+            line: 2,
+            comment: "rename this".into(),
+        })
+    };
+    assert_eq!(comment(shell).unwrap_err().code(), "conflict");
+    wait_state(&harness, agent, AgentState::Blocked);
+    assert_eq!(comment(agent).unwrap_err().code(), "conflict");
+    harness.send(agent, "y\r");
+    wait_state(&harness, agent, AgentState::Attention);
+    comment(agent).unwrap();
+    harness.wait_for(agent, "Review comment on src/a.rs line 2: rename this");
+}

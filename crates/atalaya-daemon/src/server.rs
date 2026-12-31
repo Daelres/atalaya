@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use atalaya_core::paths::{Paths, random_hex};
 use atalaya_core::protocol::*;
@@ -18,6 +18,7 @@ use crate::service::Service;
 const MAX_CONNECTIONS: usize = 128;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const HEARTBEAT: Duration = Duration::from_secs(2);
+const TICK: Duration = Duration::from_millis(500);
 
 pub struct Daemon {
     paths: Paths,
@@ -74,6 +75,25 @@ impl Daemon {
     /// Serves until a client asks for shutdown.
     pub fn serve(self) -> Result<()> {
         self.service.restore();
+        let cleaner = (self.service.clone(), self.stopping.clone());
+        thread::spawn(move || {
+            let (service, stopping) = cleaner;
+            let mut last = Instant::now();
+            while !stopping.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_secs(60));
+                if service.automatic_clean(last.elapsed()) {
+                    last = Instant::now();
+                }
+            }
+        });
+        let monitor = (self.service.clone(), self.stopping.clone());
+        thread::spawn(move || {
+            let (service, stopping) = monitor;
+            while !stopping.load(Ordering::SeqCst) {
+                service.tick();
+                thread::sleep(TICK);
+            }
+        });
         loop {
             let stream = match self.listener.accept() {
                 Ok(stream) => stream,
