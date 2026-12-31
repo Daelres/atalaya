@@ -13,6 +13,7 @@ use crate::{Error, Result};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct Client {
     reader: BufReader<Stream>,
@@ -38,6 +39,24 @@ impl Client {
             Err(e) => return Err(e),
         };
         Ok(Some(Self::handshake(stream, &paths.load_token()?)?))
+    }
+
+    /// Stops the daemon and returns once it has released its lock, so that no
+    /// later command can reach it while it is still closing its tabs.
+    pub fn shutdown(mut self, paths: &Paths) -> Result<()> {
+        self.call::<()>(Request::Shutdown)?;
+        let lock = std::fs::File::options()
+            .write(true)
+            .open(paths.lock_file())?;
+        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+        while lock.try_lock().is_err() {
+            if Instant::now() > deadline {
+                return Err(Error::Conflict("the daemon is still shutting down".into()));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        lock.unlock()?;
+        Ok(())
     }
 
     /// Connects, starting the daemon next to the current executable if needed.

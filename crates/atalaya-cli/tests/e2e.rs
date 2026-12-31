@@ -53,9 +53,7 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
-#[test]
-fn creates_a_space_and_drives_a_tab() {
-    let root = PathBuf::from(format!("/tmp/at-cli-{}", std::process::id()));
+fn init_repo(root: &Path) -> PathBuf {
     std::fs::create_dir_all(root.join("repo")).unwrap();
     let repo = root.join("repo");
     git(&repo, &["init", "-q", "-b", "main"]);
@@ -63,6 +61,13 @@ fn creates_a_space_and_drives_a_tab() {
     git(&repo, &["config", "user.email", "test@example.invalid"]);
     git(&repo, &["config", "commit.gpgsign", "false"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    repo
+}
+
+#[test]
+fn creates_a_space_and_drives_a_tab() {
+    let root = PathBuf::from(format!("/tmp/at-cli-{}", std::process::id()));
+    let repo = init_repo(&root);
     let home = Home(root);
 
     assert_eq!(home.ok(&["daemon", "status"])["running"], false);
@@ -93,10 +98,12 @@ fn creates_a_space_and_drives_a_tab() {
     home.ok(&["ws", "rm", "demo/topic", "--close-tabs"]);
 }
 
+/// Puts the original token back, still private, however the test ends.
 struct Restore(PathBuf, Vec<u8>);
 
 impl Drop for Restore {
     fn drop(&mut self) {
+        let _ = std::fs::rename(self.0.with_extension("hidden"), &self.0);
         let _ = std::fs::write(&self.0, &self.1);
     }
 }
@@ -165,4 +172,30 @@ fn rejects_oversized_stdin_instead_of_truncating_it() {
     let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     // There is no tab 1: the size must be rejected before anything is sent.
     assert_eq!(error["error"]["code"], "invalid", "{error}");
+}
+
+#[test]
+fn stop_returns_only_once_the_daemon_is_gone() {
+    let root = PathBuf::from(format!("/tmp/at-gone-{}", std::process::id()));
+    let repo = init_repo(&root);
+    let home = Home(root);
+    home.ok(&["repo", "add", repo.to_str().unwrap(), "--name", "demo"]);
+    home.ok(&["ws", "create", "demo", "topic"]);
+    // A tab that ignores the hang up makes the shutdown take a while.
+    let stubborn = "trap '' HUP; echo ready; sleep 60";
+    let tab = home.ok(&["tab", "new", "demo/topic", "--", "sh", "-c", stubborn]);
+    let id = tab["id"].to_string();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !home.ok(&["tab", "read", &id])["text"]
+        .as_str()
+        .unwrap()
+        .contains("ready")
+    {
+        assert!(Instant::now() < deadline, "no output");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    home.ok(&["daemon", "stop"]);
+    assert_eq!(home.ok(&["daemon", "status"])["running"], false);
+    home.ok(&["daemon", "stop"]);
 }

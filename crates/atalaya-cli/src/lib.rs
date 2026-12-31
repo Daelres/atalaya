@@ -326,8 +326,8 @@ fn daemon(command: &DaemonCommand, paths: &Paths, out: &Output) -> Result<()> {
             out.done()
         }
         DaemonCommand::Stop => {
-            if let Some(mut client) = Client::connect_if_running(paths)? {
-                client.call::<()>(Request::Shutdown)?;
+            if let Some(client) = Client::connect_if_running(paths)? {
+                client.shutdown(paths)?;
             }
             out.done()
         }
