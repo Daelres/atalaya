@@ -8,7 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use atalaya_core::ansi::OscLimiter;
+use atalaya_core::model::{AgentKind, AgentState};
 use atalaya_core::protocol::{Event, Size, encode};
+use atalaya_core::status::{ACTIVITY_WINDOW, Tracker, detect};
 use atalaya_core::{Error, Result, exec};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
@@ -49,6 +52,9 @@ struct Screen {
     subscribers: Vec<SyncSender<Event>>,
     /// `Some` once the process ended.
     exit: Option<Option<u32>>,
+    agent: Option<AgentKind>,
+    tracker: Tracker,
+    last_output: Instant,
 }
 
 impl Screen {
@@ -72,6 +78,7 @@ pub struct Spawn<'a> {
     pub env: &'a [(&'a str, String)],
     pub size: Size,
     pub scrollback: usize,
+    pub agent: Option<AgentKind>,
 }
 
 impl Terminal {
@@ -92,6 +99,9 @@ impl Terminal {
         builder.cwd(spec.cwd);
         builder.env("TERM", "xterm-256color");
         builder.env("COLORTERM", "truecolor");
+        // cmd.exe would otherwise run a `node.bat` found in the worktree.
+        #[cfg(windows)]
+        builder.env("NoDefaultCurrentDirectoryInExePath", "1");
         for (key, value) in spec.env {
             builder.env(key, value);
         }
@@ -110,6 +120,9 @@ impl Terminal {
             ),
             subscribers: Vec::new(),
             exit: None,
+            agent: spec.agent,
+            tracker: Tracker::new(spec.agent.is_some()),
+            last_output: Instant::now(),
         }));
         let (input, input_rx) = sync_channel(INPUT_QUEUE);
         let terminal = Arc::new(Terminal {
@@ -140,13 +153,42 @@ impl Terminal {
         self.exit().is_none()
     }
 
+    /// Re-evaluates the state. Returns it when it changed.
+    pub fn tick(&self) -> Option<AgentState> {
+        let mut screen = lock(&self.screen);
+        screen
+            .subscribers
+            .retain(|s| s.try_send(Event::Ping).is_ok());
+        let watched = !screen.subscribers.is_empty();
+        let idle = screen.last_output.elapsed();
+        let contents = match screen.agent {
+            Some(_) => screen.parser.screen().contents(),
+            None => String::new(),
+        };
+        // A process that has printed nothing yet is starting, not finished.
+        let detected = detect(screen.agent, &contents, idle.min(ACTIVITY_WINDOW * 2));
+        let exit = screen.exit;
+        screen.tracker.update(detected, exit, watched)
+    }
+
+    pub fn state(&self) -> AgentState {
+        lock(&self.screen).tracker.state()
+    }
+
+    pub fn hook(&self, state: AgentState) {
+        lock(&self.screen).tracker.hook(state);
+        self.tick();
+    }
+
     pub fn send(&self, bytes: Vec<u8>) -> Result<()> {
         if !self.is_running() {
             return Err(Error::Conflict("the process of this tab has ended".into()));
         }
         self.input
             .try_send(bytes)
-            .map_err(|_| Error::Conflict("the tab is not reading its input".into()))
+            .map_err(|_| Error::Conflict("the tab is not reading its input".into()))?;
+        lock(&self.screen).tracker.input();
+        Ok(())
     }
 
     pub fn resize(&self, size: Size) -> Result<()> {
@@ -199,6 +241,7 @@ impl Terminal {
             }
             None => screen.subscribers.push(tx),
         }
+        screen.tracker.seen();
         rx
     }
 
@@ -211,6 +254,12 @@ impl Terminal {
             let Some(leader) = self.pid.and_then(|p| i32::try_from(p).ok()) else {
                 return;
             };
+            // After the program ended, a live process with its id is a new one
+            // that reused it, and so is its group.
+            // SAFETY: signal 0 only asks whether the process exists.
+            if !self.is_running() && unsafe { libc::kill(leader, 0) } == 0 {
+                return;
+            }
             session::signal(leader, libc::SIGHUP);
             let deadline = Instant::now() + Duration::from_millis(500);
             while !session::members(leader).is_empty() && Instant::now() < deadline {
@@ -225,6 +274,29 @@ impl Terminal {
         while self.is_running() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    pub fn bracketed_paste(&self) -> bool {
+        lock(&self.screen).parser.screen().bracketed_paste()
+    }
+
+    /// Something beyond the program of the tab itself is running.
+    pub fn has_children(&self) -> bool {
+        #[cfg(unix)]
+        {
+            let leader = self.pid.and_then(|p| i32::try_from(p).ok());
+            leader.is_some_and(|l| session::members(l).iter().any(|&p| p != l))
+        }
+        #[cfg(not(unix))]
+        {
+            // Unknown, so assume it does.
+            self.is_running()
+        }
+    }
+
+    /// Time since the program printed or received something.
+    pub fn idle(&self) -> Duration {
+        lock(&self.screen).last_output.elapsed()
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -312,17 +384,20 @@ fn read_output(
     input: SyncSender<Vec<u8>>,
 ) {
     let mut chunk = [0u8; 8192];
+    let mut limiter = OscLimiter::default();
     loop {
         let read = match reader.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
+        let output = limiter.filter(&chunk[..read]);
         let reply = {
             let mut screen = lock(&screen);
-            screen.parser.process(&chunk[..read]);
+            screen.parser.process(&output);
+            screen.last_output = Instant::now();
             if !screen.subscribers.is_empty() {
                 let event = Event::Output {
-                    data: encode(&chunk[..read]),
+                    data: encode(&output),
                 };
                 screen.broadcast(&event);
             }

@@ -22,6 +22,7 @@ path = "src/bin/atalayad.rs"
 [dependencies]
 atalaya-core.workspace = true
 atalaya-daemon = { path = "../atalaya-daemon", version = "0.1.0" }
+atalaya-tui = { path = "../atalaya-tui", version = "0.1.0" }
 clap = { version = "4", features = ["derive"] }
 serde.workspace = true
 serde_json.workspace = true

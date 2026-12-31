@@ -64,6 +64,13 @@ pub fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
+/// Makes untrusted text safe to print: no escape sequences or reordering.
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|&c| c == '\n' || c == '\t' || (!c.is_control() && !is_bidi_control(c)))
+        .collect()
+}
+
 /// Conservative subset of `git check-ref-format`. Git validates again.
 pub fn branch(name: &str) -> Result<()> {
     let bad = name.is_empty()

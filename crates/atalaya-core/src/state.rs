@@ -8,7 +8,8 @@ use crate::model::{Repo, Space, Tab};
 use crate::{Error, Result};
 
 /// One entry per schema version, applied in order. Never edit a released one.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE repos (
         name TEXT PRIMARY KEY,
         path TEXT NOT NULL UNIQUE
@@ -29,7 +30,14 @@ const MIGRATIONS: &[&str] = &["
         command TEXT NOT NULL,
         UNIQUE (space_id, name)
     );
-"];
+",
+    "
+    CREATE TABLE trust (
+        repo TEXT PRIMARY KEY REFERENCES repos(name) ON DELETE CASCADE,
+        hash TEXT NOT NULL
+    );
+",
+];
 
 pub struct Store {
     conn: Connection,
@@ -77,6 +85,24 @@ impl Store {
             .execute("DELETE FROM repos WHERE name = ?1", [name])
             .map_err(|e| conflict(e, "the repository still has spaces"))?;
         Ok(())
+    }
+
+    pub fn trust(&self, repo: &str, hash: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO trust (repo, hash) VALUES (?1, ?2)
+             ON CONFLICT (repo) DO UPDATE SET hash = ?2",
+            params![repo, hash],
+        )?;
+        Ok(())
+    }
+
+    pub fn trusted_hash(&self, repo: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT hash FROM trust WHERE repo = ?1", [repo], |r| {
+                r.get(0)
+            })
+            .optional()?)
     }
 
     pub fn add_space(

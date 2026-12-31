@@ -92,6 +92,28 @@ fn creates_a_space_and_drives_a_tab() {
     assert_eq!(home.ok(&["ps"])[0]["tabs"][0]["name"], "renamed");
     assert_eq!(home.ok(&["agent", "status"]).as_array().unwrap().len(), 0);
 
+    // herdr's command names drive the same things.
+    assert_eq!(home.ok(&["pane", "list"]).as_array().unwrap().len(), 1);
+    home.ok(&["pane", "send-text", &id, "echo alias-$((1+1))"]);
+    home.ok(&["pane", "send-keys", &id, "Enter"]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !home.ok(&["pane", "read", &id])["text"]
+        .as_str()
+        .unwrap()
+        .contains("alias-2")
+    {
+        assert!(Instant::now() < deadline, "no output");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let cwd = repo.to_str().unwrap();
+    home.ok(&["worktree", "create", "--cwd", cwd, "--branch", "other"]);
+    assert_eq!(home.ok(&["workspace", "list"]).as_array().unwrap().len(), 2);
+    home.ok(&["worktree", "remove", "--workspace", "demo/other"]);
+    assert!(home.ok(&["templates"])["bugfix"].is_string());
+    let (success, error) = home.run(&["tab", "prompt", &id, "x", "--template", "bugfix"]);
+    assert!(!success, "a shell must never receive prompts");
+    assert_eq!(error["error"]["code"], "conflict");
+
     let (success, error) = home.run(&["ws", "rm", "demo/topic"]);
     assert!(!success);
     assert_eq!(error["error"]["code"], "conflict");

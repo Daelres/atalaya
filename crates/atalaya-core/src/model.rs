@@ -91,6 +91,15 @@ pub struct Space {
     pub base: Option<String>,
 }
 
+/// The setup command a repository asks for, pending the user's trust.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Setup {
+    pub command: Vec<String>,
+    /// Identifies the exact `atalaya.toml` that was shown.
+    pub hash: String,
+    pub trusted: bool,
+}
+
 /// Persisted definition of a tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tab {
@@ -115,4 +124,7 @@ pub struct SpaceInfo {
     #[serde(flatten)]
     pub space: Space,
     pub tabs: Vec<TabInfo>,
+    /// What happened while creating it. Empty when listing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }

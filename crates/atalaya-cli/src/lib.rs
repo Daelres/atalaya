@@ -6,9 +6,14 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use atalaya_core::cleanup::CleanItem;
 use atalaya_core::client::Client;
+use atalaya_core::config::UserConfig;
+use atalaya_core::github::PullRequest;
 use atalaya_core::model::*;
+use atalaya_core::names;
 use atalaya_core::paths::Paths;
+use atalaya_core::prompt;
 use atalaya_core::protocol::{Request, encode};
 use atalaya_core::{Error, Result};
 use clap::{Parser, Subcommand};
@@ -34,6 +39,7 @@ enum Command {
     Repo(RepoCommand),
     /// Spaces: one worktree and branch each
     #[command(subcommand)]
+    #[command(alias = "workspace")]
     Ws(WsCommand),
     /// Terminals inside a space
     #[command(subcommand)]
@@ -43,6 +49,16 @@ enum Command {
     Agent(AgentCommand),
     /// Spaces with their tabs and states
     Ps,
+    /// Prompt templates
+    Templates,
+    /// Same as `tab`, with herdr's command names
+    #[command(subcommand)]
+    Pane(PaneCommand),
+    /// Same as `ws`, with herdr's command names
+    #[command(subcommand)]
+    Worktree(WorktreeCommand),
+    /// Terminal interface
+    Tui,
     /// The background process
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -60,6 +76,13 @@ enum RepoCommand {
     Rm {
         name: String,
     },
+    /// Review and trust the setup command of a repository
+    Trust {
+        name: String,
+        /// Do not ask for confirmation
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -76,13 +99,23 @@ enum WsCommand {
         agent: Option<AgentKind>,
     },
     List,
-    /// Remove a space. Uncommitted changes are never discarded
+    /// Remove a space. Uncommitted changes are never discarded; ignored files
+    /// are deleted with it
     Rm {
         space: String,
         #[arg(long)]
         close_tabs: bool,
     },
     Ps,
+    /// Pull request and checks of a space
+    Pr {
+        space: String,
+    },
+    /// Remove spaces whose pull request was merged and nothing is using
+    Clean {
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -124,11 +157,159 @@ enum TabCommand {
     Close {
         tab: i64,
     },
+    /// Send a task to an agent, optionally through a template
+    Prompt {
+        tab: i64,
+        task: String,
+        #[arg(long)]
+        template: Option<String>,
+    },
+}
+
+/// The subset of herdr's `pane` commands with the same meaning. A pane is a
+/// tab; output follows Atalaya's JSON, not herdr's.
+#[derive(Subcommand)]
+enum PaneCommand {
+    List,
+    Read {
+        pane: i64,
+        #[arg(long, default_value_t = 0)]
+        lines: usize,
+    },
+    SendText {
+        pane: i64,
+        text: String,
+    },
+    SendKeys {
+        pane: i64,
+        #[arg(required = true)]
+        keys: Vec<String>,
+    },
+    Run {
+        pane: i64,
+        command: String,
+    },
+    Close {
+        pane: i64,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorktreeCommand {
+    List,
+    Create {
+        /// A directory inside a registered repository (default: here)
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        #[arg(long)]
+        branch: String,
+        #[arg(long)]
+        base: Option<String>,
+    },
+    Remove {
+        #[arg(long)]
+        workspace: String,
+    },
+}
+
+/// Bytes a terminal sends for a named key.
+fn key_bytes(key: &str) -> Result<Vec<u8>> {
+    let lower = key.to_ascii_lowercase();
+    let named: &[u8] = match lower.as_str() {
+        "enter" => b"\r",
+        "tab" => b"\t",
+        "esc" | "escape" => b"\x1b",
+        "backspace" => b"\x7f",
+        "space" => b" ",
+        "up" => b"\x1b[A",
+        "down" => b"\x1b[B",
+        "right" => b"\x1b[C",
+        "left" => b"\x1b[D",
+        _ => {
+            let letter = lower
+                .strip_prefix("c-")
+                .or_else(|| lower.strip_prefix("ctrl+"))
+                .and_then(|rest| match rest.as_bytes() {
+                    [c @ b'a'..=b'z'] => Some(c - b'a' + 1),
+                    _ => None,
+                });
+            return letter
+                .map(|byte| vec![byte])
+                .ok_or_else(|| Error::invalid(format!("unknown key {key:?}")));
+        }
+    };
+    Ok(named.to_vec())
+}
+
+/// Rewrites a herdr style command as the native one.
+fn translate(command: Command, client: &mut Client) -> Result<Command> {
+    let send = |pane, bytes: Vec<u8>| {
+        Command::Tab(TabCommand::Send {
+            tab: pane,
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            enter: false,
+        })
+    };
+    Ok(match command {
+        Command::Pane(PaneCommand::List) => Command::Tab(TabCommand::List),
+        Command::Pane(PaneCommand::Read { pane, lines }) => {
+            Command::Tab(TabCommand::Read { tab: pane, lines })
+        }
+        Command::Pane(PaneCommand::SendText { pane, text }) => send(pane, text.into_bytes()),
+        Command::Pane(PaneCommand::SendKeys { pane, keys }) => {
+            let mut bytes = Vec::new();
+            for key in keys {
+                bytes.extend(key_bytes(&key)?);
+            }
+            send(pane, bytes)
+        }
+        Command::Pane(PaneCommand::Run { pane, command }) => Command::Tab(TabCommand::Send {
+            tab: pane,
+            text: command,
+            enter: true,
+        }),
+        Command::Pane(PaneCommand::Close { pane }) => Command::Tab(TabCommand::Close { tab: pane }),
+        Command::Worktree(WorktreeCommand::List) => Command::Ws(WsCommand::List),
+        Command::Worktree(WorktreeCommand::Create { cwd, branch, base }) => {
+            let cwd = match cwd {
+                Some(cwd) => cwd,
+                None => std::env::current_dir()?,
+            }
+            .canonicalize()?;
+            let repos: Vec<Repo> = client.call(Request::RepoList)?;
+            let repo = repos
+                .into_iter()
+                .filter(|r| cwd.starts_with(&r.path))
+                .max_by_key(|r| r.path.components().count())
+                .ok_or_else(|| Error::NotFound("no registered repository there".into()))?;
+            Command::Ws(WsCommand::Create {
+                repo: repo.name,
+                branch,
+                base,
+                agent: None,
+            })
+        }
+        Command::Worktree(WorktreeCommand::Remove { workspace }) => Command::Ws(WsCommand::Rm {
+            space: workspace,
+            close_tabs: false,
+        }),
+        other => other,
+    })
 }
 
 #[derive(Subcommand)]
 enum AgentCommand {
     Status,
+    /// Report a state from an agent hook. Silent outside an Atalaya tab
+    Hook {
+        #[arg(value_parser = parse_state)]
+        state: AgentState,
+    },
+}
+
+fn parse_state(value: &str) -> std::result::Result<AgentState, String> {
+    serde_json::from_value(serde_json::Value::String(value.to_string()))
+        .map_err(|_| "use working, waiting, blocked or attention".to_string())
 }
 
 #[derive(Subcommand)]
@@ -151,7 +332,7 @@ pub fn main() -> ExitCode {
                     serde_json::json!({ "error": { "code": e.code(), "message": e.to_string() } })
                 );
             } else {
-                eprintln!("error: {e}");
+                eprintln!("error: {}", names::printable(&e.to_string()));
             }
             ExitCode::FAILURE
         }
@@ -165,9 +346,40 @@ fn run(cli: Cli) -> Result<()> {
     if let Command::Daemon(command) = &cli.command {
         return daemon(command, &paths, &out);
     }
+    if let Command::Agent(AgentCommand::Hook { state }) = &cli.command {
+        return hook(*state, &paths);
+    }
+    if let Command::Tui = cli.command {
+        return atalaya_tui::run(paths);
+    }
     let mut client = Client::connect_or_start(&paths)?;
 
-    match cli.command {
+    match translate(cli.command, &mut client)? {
+        Command::Templates => {
+            let config = UserConfig::load(&paths.user_config())?;
+            let all = prompt::templates(&config.templates);
+            out.print(&all, || {
+                all.iter()
+                    .map(|(name, text)| format!("{name}:\n  {}", text.replace('\n', "\n  ")))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        }
+        Command::Tab(TabCommand::Prompt {
+            tab,
+            task,
+            template,
+        }) => {
+            let text = match template {
+                Some(name) => {
+                    let config = UserConfig::load(&paths.user_config())?;
+                    prompt::render(&config.templates, &name, &task)?
+                }
+                None => task,
+            };
+            client.call::<()>(Request::TabPrompt { tab, text })?;
+            out.done()
+        }
         Command::Repo(RepoCommand::Add { path, name }) => {
             let path = match path {
                 Some(path) => path,
@@ -195,6 +407,58 @@ fn run(cli: Cli) -> Result<()> {
             client.call::<()>(Request::RepoRemove { name })?;
             out.done()
         }
+        Command::Repo(RepoCommand::Trust { name, yes }) => {
+            let setup: Option<Setup> = client.call(Request::RepoSetup { name: name.clone() })?;
+            let Some(setup) = setup else {
+                return Err(Error::NotFound("the repository declares no setup".into()));
+            };
+            if !yes {
+                eprintln!(
+                    "{name} wants to run, in every new space:\n\n  {:?}\n",
+                    setup.command
+                );
+                eprintln!("It runs with your permissions on whatever the branch contains.");
+                eprint!("Trust it? [y/N] ");
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !answer.trim().eq_ignore_ascii_case("y") {
+                    return Err(Error::invalid("not trusted"));
+                }
+            }
+            client.call::<()>(Request::RepoTrust {
+                name,
+                hash: setup.hash,
+            })?;
+            out.done()
+        }
+        Command::Ws(WsCommand::Pr { space }) => {
+            let pr: Option<PullRequest> = client.call(Request::SpacePr { space })?;
+            out.print(&pr, || match &pr {
+                Some(pr) => format!(
+                    "#{} {} {}\nchecks: {} passed, {} failed, {} pending\n{}",
+                    pr.number,
+                    pr.state.to_lowercase(),
+                    pr.title,
+                    pr.checks.passed,
+                    pr.checks.failed,
+                    pr.checks.pending,
+                    pr.url
+                ),
+                None => "no pull request".to_string(),
+            })
+        }
+        Command::Ws(WsCommand::Clean { dry_run }) => {
+            let report: Vec<CleanItem> = client.call(Request::SpaceClean { dry_run })?;
+            out.print(&report, || {
+                table(report.iter().map(|i| {
+                    vec![
+                        i.space.clone(),
+                        i.action.clone(),
+                        i.reason.clone().unwrap_or_default(),
+                    ]
+                }))
+            })
+        }
         Command::Ws(WsCommand::Create {
             repo,
             branch,
@@ -213,11 +477,16 @@ fn run(cli: Cli) -> Result<()> {
                 space.tabs.push(tab);
             }
             out.print(&space, || {
-                format!(
+                let mut text = format!(
                     "created {} at {}",
                     space.space.name,
                     space.space.path.display()
-                )
+                );
+                for note in &space.notes {
+                    text.push_str("\n  ");
+                    text.push_str(note);
+                }
+                text
             })
         }
         Command::Ws(WsCommand::List) => {
@@ -315,8 +584,26 @@ fn run(cli: Cli) -> Result<()> {
             let agents: Vec<TabInfo> = tabs.into_iter().filter(|t| t.tab.agent.is_some()).collect();
             out.print(&agents, || table(agents.iter().map(tab_row)))
         }
-        Command::Daemon(_) => unreachable!("handled before connecting"),
+        Command::Pane(_) | Command::Worktree(_) => unreachable!("translated above"),
+        Command::Tui | Command::Daemon(_) | Command::Agent(AgentCommand::Hook { .. }) => {
+            unreachable!("handled before connecting")
+        }
     }
+}
+
+/// Hooks also run outside Atalaya, and agents may read their output, so this
+/// never starts anything and never prints.
+fn hook(state: AgentState, paths: &Paths) -> Result<()> {
+    let Some(tab) = std::env::var("ATALAYA_TAB_ID")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    else {
+        return Ok(());
+    };
+    if let Ok(mut client) = Client::connect(paths) {
+        client.call::<()>(Request::AgentHook { tab, state })?;
+    }
+    Ok(())
 }
 
 fn daemon(command: &DaemonCommand, paths: &Paths, out: &Output) -> Result<()> {
@@ -399,7 +686,8 @@ impl Output {
         let text = if self.json {
             serde_json::to_string_pretty(value)?
         } else {
-            human()
+            // Names, titles and notes come from repositories and GitHub.
+            names::printable(&human())
         };
         if !text.is_empty() {
             // A closed pipe (`| head`) is not an error.
